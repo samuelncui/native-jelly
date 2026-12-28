@@ -169,6 +169,9 @@ pub(crate) struct PlayerScreen {
     /// Is the transport's MIDDLE drawn at all this frame? False while an Info card or Chapters
     /// strip has taken it — which panel is up is the container's answer, so the loop pushes it.
     pub(crate) transport: bool,
+    /// The top of the panel over that middle, as long as any of it is on screen
+    /// (`app::bridge::player_panel_top`). Pushed with `transport`.
+    pub(crate) panel_top: Option<f32>,
     /// What the surfaces over this page do to the transport this frame — see [`HudPolicy`].
     /// Pushed once per frame by `app/run.rs` through [`Self::set_hud_policy`].
     hud_policy: HudPolicy,
@@ -217,6 +220,7 @@ impl PlayerScreen {
             slot: ControlSlot::Discs(crate::appkit::player_hud::Controls::NONE),
             busy: crate::appkit::player_hud::Busy::None,
             transport: true,
+            panel_top: None,
             hud_policy: HudPolicy::Normal,
             origin: None,
             render: PlayerRender::default(),
@@ -295,8 +299,8 @@ impl PlayerScreen {
     }
 
     /// Draw the image-subtitle display set — the render half this screen owns.
-    pub(crate) fn draw_subtitle_bitmap(&mut self, hud_up: bool) {
-        crate::appkit::player_hud::draw_subtitle_bitmap(&mut self.render.subs, hud_up);
+    pub(crate) fn draw_subtitle_bitmap(&mut self, ceiling: Option<f32>) {
+        crate::appkit::player_hud::draw_subtitle_bitmap(&mut self.render.subs, ceiling);
     }
 
     /// The transport, with this instance's own springs, memo and countdown. Paint only: what a
@@ -534,6 +538,13 @@ impl PlayerScreen {
     /// or while a panel is being read over it.
     fn subs_lift(&self, ps: &crate::route::PlaybackSession, now: u32) -> bool {
         self.hud_up(ps, now) || self.hud_policy == HudPolicy::Lifted
+    }
+
+    /// **The one rule for how low captions may stand**, whichever way they are drawn: clear of what is open at
+    /// the bottom of the screen, the transport or a panel over it. `None` where nothing lifts them. Only
+    /// authored ASS keeps its own place (`docs/ass-subtitles.md`).
+    fn caption_ceiling(&self, ps: &crate::route::PlaybackSession, now: u32) -> Option<f32> {
+        self.subs_lift(ps, now).then(|| player_hud::caption_ceiling(self.panel_top))
     }
 
     /// Is the transport actually DRAWN this frame? Whenever the captions lift for it, unless the
@@ -1591,17 +1602,17 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Screen<H> for Playe
         let now = f.cx.tick.ms;
         // Both subtitle paths lift clear of the transport for the same reason and by the same
         // test — an open track menu counts, since that is exactly when the user is reading the
-        // bottom of the screen. `transport` is false while the Info card or Chapters strip owns
+        // bottom of the screen. `transport` is false while the Info card or a card strip owns
         // the middle, and the lift follows the panel rather than the transport there. The Timing
         // capsule is the exception: it HIDES the transport rather than sharing its read time, so
-        // captions stay at their normal `SUB_BASE_Y` even while it is up (`Self::subs_lift`).
-        let subs_lift = self.subs_lift(ps, now);
-        self.render.ass.draw(subs_lift);
+        // captions stay at their normal `SUB_BASE_Y` even while it is up (`Self::caption_ceiling`).
+        let ceiling = self.caption_ceiling(ps, now);
+        self.render.ass.draw(ceiling);
         if let Some(message) = self.render.ass.error() {
-            crate::appkit::player_hud::draw_subtitle_message(message, subs_lift);
+            crate::appkit::player_hud::draw_subtitle_message(message, ceiling);
         }
-        self.draw_subtitle_bitmap(subs_lift); // PGS/VobSub image subs
-        crate::appkit::player_hud::draw_subtitles(subs_lift, !crate::route::client_renders_subtitle(ps));
+        self.draw_subtitle_bitmap(ceiling); // PGS/VobSub image subs
+        crate::appkit::player_hud::draw_subtitles(ceiling, !crate::route::client_renders_subtitle(ps));
         // What a pointer can hit is registered AFTER the paint, by `record_stops`, from this
         // screen's own `Focusable` — the rects D-pad focus uses, in the z-order `groups` states.
         // `Hover::Ignore` on the transport's stops: the old pointer path never followed the mouse
@@ -2012,10 +2023,15 @@ mod step_ladder_tests {
         page.transport = true;
         let cx = cx();
         let ps = TestHost::session(&cx);
+        assert_eq!(page.caption_ceiling(ps, 1_000), None, "nothing is open");
         page.set_hud_policy(HudPolicy::Lifted);
         assert!(page.subs_lift(ps, 1_000) && page.hud_drawn(ps, 1_000), "a panel read over the page lifts");
+        let over_the_transport = page.caption_ceiling(ps, 1_000);
+        assert_eq!(over_the_transport, Some(player_hud::caption_ceiling(None)));
+        page.panel_top = Some(600.0);
+        assert!(page.caption_ceiling(ps, 1_000) < over_the_transport, "a panel that reaches higher than the transport");
         page.set_hud_policy(HudPolicy::Hidden);
-        assert!(!page.subs_lift(ps, 1_000), "captions must stay at SUB_BASE_Y under the capsule");
+        assert_eq!(page.caption_ceiling(ps, 1_000), None, "captions must stay at SUB_BASE_Y under the capsule");
         assert!(!page.hud_drawn(ps, 1_000));
         let mut f = DrawFrame::new(&cx, crate::ui::Painter::root());
         page.record_stops(&mut f, page.hud_drawn(ps, 1_000));

@@ -762,6 +762,7 @@ The tabs at the HUD's bottom left; only *Info* is always there. All are modal pa
 and BACK closes each back to the plain HUD; **DOWN past the end of any of them drops focus back onto the
 tab row**, which is the way out without BACK. *Channels*, *Episodes* and *Chapters* are the same
 horizontal strip of cards, and LEFT/RIGHT picks; the channel or episode that plays wears a mark.
+Subtitles stand above an open card or strip, as they stand above the transport.
 
 - **Info** — the episode still, title, synopsis and a metadata line with capability badges, beside a
   column of two actions: **From Beginning** and **Go to Show** / **Go to Movie**. UP/DOWN walks them,

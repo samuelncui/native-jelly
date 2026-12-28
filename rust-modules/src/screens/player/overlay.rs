@@ -185,6 +185,16 @@ impl OverlayKind {
         self.hud_policy() != HudPolicy::Hidden
     }
 
+    /// The top of a panel that stands in the place of the transport's middle, which is not drawn under it;
+    /// `None` for one that leaves the transport as it is.
+    pub(crate) fn top(self) -> Option<f32> {
+        match self {
+            OverlayKind::Info => Some(crate::appkit::info_panel::top()),
+            OverlayKind::Chapters | OverlayKind::Channels | OverlayKind::Episodes => Some(crate::appkit::card_strip::top()),
+            OverlayKind::Tracks { .. } | OverlayKind::More { .. } | OverlayKind::Timing => None,
+        }
+    }
+
     /// **Does this panel stay up over the terminal failure read-out?**
     ///
     /// Only the `…` popover, and the reason is the read-out's own escape: OK on a failed playback

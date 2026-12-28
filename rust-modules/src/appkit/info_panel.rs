@@ -602,6 +602,11 @@ fn actions(now: Option<&NowPlaying>) -> Vec<Act> {
         .chain(go_to).collect()
 }
 
+/// The top of the card.
+pub(crate) fn top() -> f32 {
+    card_geometry().0.y
+}
+
 /// The card's own rect and its side padding — **pure**, since every input is a fixed layout
 /// constant (`SCR_W`/`SCR_H` alone). Shared by [`InfoPanelState::draw`] (the still/title/synopsis
 /// layout) and [`button_rect`] (the action column), so the two formulas can never drift apart —

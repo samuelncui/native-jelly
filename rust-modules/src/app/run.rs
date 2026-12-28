@@ -2583,13 +2583,8 @@ pub(crate) unsafe fn draw(app: &mut App, fr: &mut Frame) -> (i32, i32, i32, i32)
                         // itself: the transport's MIDDLE is hidden behind an open Info card or
                         // card strip, and which panel is up is the container's answer.
                         let busy = crate::appkit::player_hud::busy(&app.player.session);
-                        let bare_middle = !matches!(
-                            super::bridge::player_overlay_kind(&app.pages),
-                            Some(crate::screens::player::overlay::OverlayKind::Info)
-                                | Some(crate::screens::player::overlay::OverlayKind::Chapters)
-                                | Some(crate::screens::player::overlay::OverlayKind::Channels)
-                                | Some(crate::screens::player::overlay::OverlayKind::Episodes)
-                        );
+                        let bare_middle = super::bridge::player_overlay_kind(&app.pages).and_then(|kind| kind.top()).is_none();
+                        let panel_top = super::bridge::player_panel_top(&app.pages);
                         // Both subtitle paths lift clear of the transport for the same reason and
                         // by the same test — an open track menu counts, since that is exactly when
                         // the user is reading the bottom of the screen. The Timing capsule is the
@@ -2599,6 +2594,7 @@ pub(crate) unsafe fn draw(app: &mut App, fr: &mut Frame) -> (i32, i32, i32, i32)
                         if let Some(player) = super::bridge::player_mut(&mut app.pages) {
                             player.busy = busy;
                             player.transport = bare_middle;
+                            player.panel_top = panel_top;
                             player.set_hud_policy(hud_policy);
                         }
                         // THE PAGE, and its panels: `Dispatcher::draw(.., true)` runs the page

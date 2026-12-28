@@ -2297,6 +2297,15 @@ pub(crate) fn player_hud_policy(d: &Dispatcher<AppHost>) -> HudPolicy {
     }
 }
 
+/// The top of what stands over the transport's middle ([`OverlayKind::top`](crate::screens::player::overlay::OverlayKind::top)),
+/// for the captions, which stay clear of it. Every phase but `Hidden` counts: they rise once, before the panel
+/// has faded in, and come down once, after it has gone.
+pub(crate) fn player_panel_top(d: &Dispatcher<AppHost>) -> Option<f32> {
+    d.nav.modals.surfaces.iter().filter(|s| s.phase != Phase::Hidden)
+        .filter_map(|s| match &s.entry.arg { AppArg::PlayerOverlay(p) => p.kind.top(), _ => None })
+        .reduce(f32::min)
+}
+
 /// Should the player's diagnostics ("Stats for nerds") panel draw this frame?
 ///
 /// No, while any of the player's own overlay panels (`OverlayKind::Tracks`/`Info`/

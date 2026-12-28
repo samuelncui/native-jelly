@@ -166,6 +166,11 @@ impl CardStripState {
     }
 }
 
+/// The top of the row, the focused card's pop included.
+pub(crate) fn top() -> f32 {
+    CARD_TOP - CARD_H * (CARD_FOCUS_SCALE - 1.0) * 0.5
+}
+
 /// The cards of `count` that are on screen at `scroll` (the shared cull primitive), found from the scroll and
 /// not by a walk over all of them.
 fn in_view(count: usize, scroll: f32) -> impl Iterator<Item = usize> {

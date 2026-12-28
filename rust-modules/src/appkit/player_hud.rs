@@ -208,20 +208,20 @@ fn wrap(s: &str, max: usize) -> Vec<String> {
 ///
 /// Subtitle download notices use the HUD's ordinary text layout. Media captions
 /// themselves are rendered by the shared libass worker (or the image decoder).
-pub(crate) fn draw_subtitles(hud_up: bool, suppressed: bool) {
+pub(crate) fn draw_subtitles(ceiling: Option<f32>, suppressed: bool) {
     let cue = crate::player::sidecar::active(0, suppressed);
     let text = match cue {
         Some(t) if !t.trim().is_empty() => t,
         _ => return,
     };
-    draw_subtitle_message(&text, hud_up);
+    draw_subtitle_message(&text, ceiling);
 }
 
 /// Caption placement for a download or native-renderer failure message. Text size and
 /// vertical placement follow the viewer's Settings > Playback picks (`route::subtitle_size`,
 /// `route::subtitle_position`) — native ASS/SSA keeps its authored style instead
 /// (`docs/ass-subtitles.md`).
-pub(crate) fn draw_subtitle_message(text: &str, hud_up: bool) {
+pub(crate) fn draw_subtitle_message(text: &str, ceiling: Option<f32>) {
     let scale = subtitle_size_scale(crate::route::subtitle_size());
     let max_chars = ((42.0 / scale).round() as usize).max(20);
     let mut lines: Vec<String> = Vec::new();
@@ -244,14 +244,11 @@ pub(crate) fn draw_subtitle_message(text: &str, hud_up: bool) {
     let lh = CAPTION_LINE_PITCH * scale;
     let n = lines.len() as f32;
     let cx = SCR_W * 0.5;
-    // sit near the bottom normally; lift above the scrubber/tabs while the HUD is up; the viewer's
+    // sit near the bottom normally; lift clear of what is open there (`ceiling`); the viewer's
     // Position pick lifts it further still, same direction, on top of that
     let position = crate::route::subtitle_position();
-    let baseline = if hud_up {
-        SUB_CEIL_Y - crate::player::text_style::position_lift_over_hud(position)
-    } else {
-        SUB_BASE_Y - subtitle_position_lift(position)
-    };
+    let lift = ceiling.map_or(0.0, |ceiling| crate::player::text_style::lift_over(position, ceiling));
+    let baseline = SUB_BASE_Y - subtitle_position_lift(position) - lift;
     let block_top = baseline - n * lh;
     let ink = subtitle_ink(); // white unless the viewer picked a dimmer tone (track menu)
     let outline = theme::scrim_black(0.85);
@@ -297,11 +294,18 @@ fn subtitle_position_lift(position: crate::catalog::session::SubtitlePosition) -
 }
 
 /// Subtitle baseline: where the caption block sits with the transport DOWN, and the ceiling it
-/// lifts to with the transport UP (clear of the scrubber, buttons and tabs). Both paths share
-/// them: text lifts by moving its baseline, images lift by however much they overhang the
-/// ceiling — otherwise a bottom-positioned PGS cue sits behind the scrim while the user seeks.
+/// lifts to with the transport UP (clear of the scrubber, buttons and tabs; [`caption_ceiling`] has
+/// the one over a panel). Both paths share them: text lifts by moving its baseline, images lift by
+/// however much they overhang the ceiling — otherwise a bottom-positioned PGS cue sits behind the
+/// scrim while the user seeks.
 const SUB_BASE_Y: f32 = crate::player::text_style::SUB_BASE_Y;
 const SUB_CEIL_Y: f32 = crate::player::text_style::SUB_CEIL_Y;
+
+/// What the captions leave free while the transport is up: everything below this. `panel` is the top of the
+/// panel that stands over the transport's middle, which can reach higher than the transport does.
+pub(crate) fn caption_ceiling(panel: Option<f32>) -> f32 {
+    panel.map_or(SUB_CEIL_Y, |top| SUB_CEIL_Y.min(top - theme::space::SM))
+}
 
 /// The most caption lines [`draw_subtitle_message`] ever stacks (the rest of a longer cue is
 /// dropped), and the reason the Timing capsule's y is fixed rather than following the caption
@@ -336,9 +340,9 @@ fn sub_screen_rect(r: (i32, i32, i32, i32), cw: i32, ch: i32) -> Rect {
     )
 }
 
-/// How far UP to shift the rects of a display set that overhang the transport, so they clear it.
-/// Nothing moves while the HUD is down, and the shift never exceeds the overhanging group's own
-/// top, so a set too tall to lift is clamped rather than pushed off the top of the screen.
+/// How far UP to shift the rects of a display set that overhang `ceiling`, so they clear what is open
+/// below it. The shift never exceeds the overhanging group's own top, so a set too tall to lift is
+/// clamped rather than pushed off the top of the screen.
 ///
 /// The lift is measured over the OVERHANGING rects only, and (per [`overhangs`]) applies only to
 /// them. Measuring the whole set breaks the case multi-rect adds: a set carrying a sign at
@@ -346,36 +350,33 @@ fn sub_screen_rect(r: (i32, i32, i32, i32), cw: i32, ch: i32) -> Rect {
 /// while leaving the dialogue still behind the scrim. Measuring the group and moving it as ONE
 /// unit is also why this is not a per-rect lift: two-line dialogue is two rects with different
 /// overhangs, and lifting each by its own would collapse them onto each other.
-fn hud_lift<I: Iterator<Item = Rect>>(rects: I, hud_up: bool) -> f32 {
-    if !hud_up {
-        return 0.0;
-    }
+fn hud_lift<I: Iterator<Item = Rect>>(rects: I, ceiling: f32) -> f32 {
     let (mut top, mut bottom) = (f32::MAX, f32::MIN);
-    for r in rects.filter(|r| overhangs(*r)) {
+    for r in rects.filter(|r| overhangs(*r, ceiling)) {
         top = top.min(r.y);
         bottom = bottom.max(r.y + r.h);
     }
     if top > bottom {
         return 0.0; // nothing overhangs
     }
-    (bottom - SUB_CEIL_Y).max(0.0).min(top.max(0.0))
+    (bottom - ceiling).max(0.0).min(top.max(0.0))
 }
 
-/// Does this rect reach below the transport ceiling? Only such rects take the lift.
-fn overhangs(r: Rect) -> bool {
-    r.y + r.h > SUB_CEIL_Y
+/// Does this rect reach below the ceiling? Only such rects take the lift.
+fn overhangs(r: Rect, ceiling: f32) -> bool {
+    r.y + r.h > ceiling
 }
 
 /// Client-rendered IMAGE subtitles (PGS/VobSub): composite the active decoded display set over
 /// the video, scaled from the subtitle stream's own authoring canvas into the video rect
-/// (`sub_screen_rect`) and lifted clear of the transport when `hud_up` (`hud_lift`). EVERY rect
+/// (`sub_screen_rect`) and lifted clear of what is open below `ceiling` (`hud_lift`). EVERY rect
 /// of the set is drawn — two-line dialogue and sign-plus-dialogue are authored as separate rects.
 /// Caches one GL texture per rect and re-uploads only when the active cue changes (every few
 /// seconds); the cached rects are the unlifted screen rects, so the lift can follow the HUD
 /// frame by frame without re-uploading. Main-thread only (GL). This is the image counterpart to
 /// draw_subtitles — a selected track is either text or image, so at most one of the two draws a
 /// cue at a time.
-pub(crate) fn draw_subtitle_bitmap(cache: &mut SubtitleBitmaps, hud_up: bool) {
+pub(crate) fn draw_subtitle_bitmap(cache: &mut SubtitleBitmaps, ceiling: Option<f32>) {
     let set = &mut cache.set;
     let sel = crate::player::desired_sub_idx();
     if sel < 0 {
@@ -421,13 +422,14 @@ pub(crate) fn draw_subtitle_bitmap(cache: &mut SubtitleBitmaps, hud_up: bool) {
                 cache.key = k;
                 cache.sel = sel;
             }
-            let lift = hud_lift(set.iter().map(|(_, r)| *r), hud_up);
+            let ceiling = ceiling.unwrap_or(f32::MAX); // nothing open: nothing overhangs
+            let lift = hud_lift(set.iter().map(|(_, r)| *r), ceiling);
             // the tone TINTS a bitmap: the image shader multiplies by it, so a PGS cue keeps its
             // authored colours and outline and only gives up light (white is the identity)
             let tint = subtitle_ink();
             let p = Painter::root();
             for (tex, r) in set.iter() {
-                let dy = if overhangs(*r) { lift } else { 0.0 };
+                let dy = if overhangs(*r, ceiling) { lift } else { 0.0 };
                 p.tex(*tex, Rect::new(r.x, r.y - dy, r.w, r.h), 0.0, tint);
             }
         }
@@ -2282,6 +2284,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::player::text_style::CAPTION_FACE;
 
     /// Issue #109: the bar says when the title will END, as a time of day. 35 minutes left at
     /// 20:10 ends at 20:45.
@@ -2812,30 +2815,47 @@ mod tests {
     #[test]
     fn image_sub_lifts_only_over_the_transport() {
         let dialogue = Rect::new(300.0, 900.0, 1320.0, 135.0); // bottom 1035, overhangs
-                                                               // transport down: nothing moves, ever
-        assert_eq!(hud_lift([dialogue].into_iter(), false), 0.0);
         // transport up: a bottom-anchored cue rises exactly its overhang, landing ON the ceiling
-        let lift = hud_lift([dialogue].into_iter(), true);
+        let lift = hud_lift([dialogue].into_iter(), SUB_CEIL_Y);
+        assert_eq!(hud_lift([dialogue].into_iter(), f32::MAX), 0.0, "nothing is open");
         assert!(
             close(1035.0 - lift, SUB_CEIL_Y),
             "lifted bottom should sit at the ceiling"
         );
         // a sign at the top of frame already clears it and must stay put
         let sign = Rect::new(100.0, 100.0, 200.0, 100.0);
-        assert_eq!(hud_lift([sign].into_iter(), true), 0.0);
-        assert!(!overhangs(sign) && overhangs(dialogue));
+        assert_eq!(hud_lift([sign].into_iter(), SUB_CEIL_Y), 0.0);
+        assert!(!overhangs(sign, SUB_CEIL_Y) && overhangs(dialogue, SUB_CEIL_Y));
         // a set too tall to lift is clamped instead of being pushed off the top of the screen
         assert_eq!(
-            hud_lift([Rect::new(0.0, 0.0, 1920.0, SCR_H)].into_iter(), true),
+            hud_lift([Rect::new(0.0, 0.0, 1920.0, SCR_H)].into_iter(), SUB_CEIL_Y),
             0.0
         );
         assert_eq!(
             hud_lift(
                 [Rect::new(0.0, 50.0, 1920.0, SCR_H - 50.0)].into_iter(),
-                true
+                SUB_CEIL_Y
             ),
             50.0
         );
+    }
+
+    /// Over a card strip and the Info card, which reach higher than the transport, a caption stands clear of the
+    /// panel, whichever way it is drawn. The strip counts with the pop of its focused card.
+    #[test]
+    fn captions_stand_clear_of_a_panel_that_reaches_higher_than_the_transport() {
+        assert_eq!(caption_ceiling(None), SUB_CEIL_Y);
+        assert_eq!(caption_ceiling(Some(SUB_CEIL_Y + 100.0)), SUB_CEIL_Y, "a panel lower than the transport changes nothing");
+        for top in [crate::appkit::card_strip::top(), crate::appkit::info_panel::top()] {
+            let ceiling = caption_ceiling(Some(top));
+            assert!(ceiling < top && ceiling < SUB_CEIL_Y, "the panel at {top}");
+            let runs = crate::ui::draw_census::capture_runs(|| crate::ui::record_walk(|| draw_subtitle_message("One\nTwo", Some(ceiling))));
+            let last = runs.iter().map(|run| run.at.y).fold(0.0, f32::max);
+            assert!(!runs.is_empty() && last + CAPTION_FACE <= top, "a message at {last} under the top at {top}");
+            let cue = Rect::new(300.0, 700.0, 1320.0, 70.0); // clear of the transport, and behind the panel
+            assert_eq!(hud_lift([cue].into_iter(), SUB_CEIL_Y), 0.0);
+            assert!(close(cue.y + cue.h - hud_lift([cue].into_iter(), ceiling), ceiling));
+        }
     }
 
     /// The multi-rect case the lift has to get right, and the reason it is measured over the
@@ -2846,7 +2866,7 @@ mod tests {
     fn image_sub_lift_spans_only_the_rects_that_overhang() {
         let sign = Rect::new(100.0, 100.0, 200.0, 100.0);
         let dialogue = Rect::new(300.0, 900.0, 1320.0, 135.0);
-        let lift = hud_lift([sign, dialogue].into_iter(), true);
+        let lift = hud_lift([sign, dialogue].into_iter(), SUB_CEIL_Y);
         assert!(
             close(lift, 1035.0 - SUB_CEIL_Y),
             "the sign's top must not clamp the lift"
@@ -2855,17 +2875,17 @@ mod tests {
             close(dialogue.y + dialogue.h - lift, SUB_CEIL_Y),
             "dialogue clears the transport"
         );
-        assert!(!overhangs(sign), "and the sign is not shifted at all");
+        assert!(!overhangs(sign, SUB_CEIL_Y), "and the sign is not shifted at all");
 
         // two-line dialogue: different overhangs, ONE shift, so the gap between them survives
         let l1 = Rect::new(300.0, 900.0, 1320.0, 50.0); // bottom 950
         let l2 = Rect::new(300.0, 960.0, 1320.0, 50.0); // bottom 1010
-        let two = hud_lift([l1, l2].into_iter(), true);
+        let two = hud_lift([l1, l2].into_iter(), SUB_CEIL_Y);
         assert!(
             close(two, 1010.0 - SUB_CEIL_Y),
             "measured over the group, not per rect"
         );
-        assert!(overhangs(l1) && overhangs(l2), "both take the same shift");
+        assert!(overhangs(l1, SUB_CEIL_Y) && overhangs(l2, SUB_CEIL_Y), "both take the same shift");
         assert!(
             close((l2.y - two) - (l1.y + l1.h - two), 10.0),
             "their 10px gap is preserved"
