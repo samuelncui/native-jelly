@@ -6373,7 +6373,9 @@ pub(crate) fn press_for_queue(ps: &mut PlaybackSession, press: ChannelPress) {
 }
 
 /// MAIN THREAD, once a frame: install a repeated read that has answered. `Some` once a queue is in,
-/// with the press that waited for it; a read that failed again changes nothing.
+/// with the press that waited for it. A read that failed again leaves the queue unread and drops
+/// that press: kept, it would tune whenever a later need reads the queue, maybe long after the
+/// viewer stopped expecting it. Pressing again asks again.
 pub(crate) fn pump_queue(ps: &mut PlaybackSession) -> Option<Option<ChannelPress>> {
     let info = ps.repeat.answer.as_ref()?.get()?.clone();
     ps.repeat.answer = None;
