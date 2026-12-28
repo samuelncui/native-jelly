@@ -112,6 +112,13 @@ class SeededLibrary(unittest.TestCase):
         self.assertEqual([c["Id"] for c in self.get(f"/Items/{members[0]['Id']}/Collections")["Items"]], [boxes[0]["Id"]])
         self.assertEqual(self.get(f"/Items/{self.library(0)[0]['Id']}/Collections")["Items"], [])
 
+    def test_what_plays_says_that_it_is_video(self):
+        """A title chosen on another client is refused unless the item says so."""
+        rows = self.get("/Items?IncludeItemTypes=Movie,Episode,Video&Recursive=true")["Items"]
+        self.assertEqual({r["Type"] for r in rows}, {"Movie", "Episode", "Video"})
+        for row in rows:
+            self.assertEqual(self.get(f"/Items/{row['Id']}").get("MediaType"), "Video", row["Type"])
+
     def test_seasons_and_episodes(self):
         show = self.library(1, "Series")[0]["Id"]
         seasons = self.get(f"/Shows/{show}/Seasons")["Items"]

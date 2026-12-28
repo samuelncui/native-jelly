@@ -74,9 +74,9 @@ PEOPLE = {
 
 CATALOG = [
     item(LIBRARY_ID, "CollectionFolder", "s11111111", CollectionType="movies"),
-    item(MOVIE_ID, "Movie", "s3fa90c12", ProductionYear=2011, PremiereDate="2011-03-14", People=CAST),
+    item(MOVIE_ID, "Movie", "s3fa90c12", MediaType="Video", ProductionYear=2011, PremiereDate="2011-03-14", People=CAST),
     item(SHOW_ID, "Series", "s8bb12c00", ChildCount=1),
-    item(VIDEO_ID, "Video", "s5d0e7a21"),
+    item(VIDEO_ID, "Video", "s5d0e7a21", MediaType="Video"),
 ]
 
 # The libraries /UserViews lists, and what each holds. A "Mixed Movies and Shows" library is a
@@ -442,7 +442,7 @@ class SeededLibrary:
                     "IsDefault": True},
                    {"Type": "Audio", "Index": 1, "Codec": "ac3", "Language": "eng", "Channels": 6,
                     "IsDefault": True, "DisplayTitle": "English (AC3 5.1)"}]
-        row.update(RunTimeTicks=ticks, MediaSources=[{
+        row.update(MediaType="Video", RunTimeTicks=ticks, MediaSources=[{
             "Id": row["Id"], "Name": row["Name"], "Protocol": "File", "Path": f"{row['Name']}.mkv",
             "Container": "mkv", "Size": 1_000_000_000, "Bitrate": 8_000_000, "RunTimeTicks": ticks,
             "SupportsDirectPlay": True, "SupportsDirectStream": True, "SupportsTranscoding": True,
