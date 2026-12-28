@@ -50,6 +50,8 @@ struct PageWithStrip<'a, H: Host> {
     strip: Option<(GroupSpec, &'a [super::containers::tabs::StripMember<H::Elem>])>,
     strip_fallback: Option<H::Elem>,
     entry: EntryId,
+    /// The page's route wears the tab bar, so a bar is published for it whenever it is on top.
+    wears_strip: bool,
 }
 
 impl<H: Host> PageWithStrip<'_, H>
@@ -74,9 +76,12 @@ where
 
     /// `elem` belongs to a strip that is not composed yet. A page that comes back is asked about its
     /// focus before that when the page that left wore no strip, such as the player. The next frame has
-    /// the strip and asks again.
+    /// the strip and asks again. A page whose route wears no tab bar (a collection, a person) waits
+    /// for nothing: the frame that pushes it still composes it with the bar of the page before, and a
+    /// pill it took from that one is its own to reconcile once the bar is gone.
     fn awaits_strip(&self, elem: &H::Elem) -> bool {
-        self.strip.is_none() && self.page.strip_reachable() && elem.index().is_some_and(|i| i >= STRIP_BASE)
+        self.strip.is_none() && self.wears_strip && self.page.strip_reachable()
+            && elem.index().is_some_and(|i| i >= STRIP_BASE)
     }
 }
 
@@ -798,7 +803,8 @@ where
         let is_top_page = nav.top_page().map(|t| t.id) == Some(entry);
         let strip = (is_top_page && page.strip_reachable() && !nav.tabs.strip.is_empty())
             .then(|| (nav.tabs.strip_group(), nav.tabs.strip.as_slice()));
-        Some(PageWithStrip { page, strip, strip_fallback: nav.tabs.strip_fallback, entry })
+        let wears_strip = e.arg.chrome() == nj_machine::machine::Chrome::TabBar;
+        Some(PageWithStrip { page, strip, strip_fallback: nav.tabs.strip_fallback, entry, wears_strip })
     }
 
     /// **Is this frame's picture a hardware VIDEO PLANE?** (spec §9, §16 risk 10.)

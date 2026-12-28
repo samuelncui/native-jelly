@@ -3393,6 +3393,10 @@ mod session_plaintext_repair_tests;
 mod session_dispatch_tests;
 
 #[cfg(test)]
+#[path = "page_arrow_tests.rs"]
+mod page_arrow_tests;
+
+#[cfg(test)]
 #[path = "home_retention_tests.rs"]
 mod home_retention_tests;
 
