@@ -2254,7 +2254,8 @@ mod tests {
         let heading = s.shelf_row_y(store.view().current().unwrap(), 0) - 10.0;
         assert!(was.contains(MARGIN_X, heading) && heading > was.y + was.h - end, "premise: below the header, where it was");
         assert_eq!(clicked(&s, heading), None);
-        assert_eq!(clicked(&s, was.y + was.h - end - 2.0), Some(HEADER_ELEM), "what still shows of it is still the header");
+        s.scroll.scroll.jump(was.h * 0.5);
+        assert_eq!(clicked(&s, was.y + was.h * 0.5 - 2.0), Some(HEADER_ELEM), "what still shows of it is still the header");
         store.run(PersonCmd::Reset);
     }
 
