@@ -8021,8 +8021,8 @@ fn retranscode_as(
 
 // ---- C3: the request's audio-conversion recovery (`super::open_recovery`) -------------------
 
-/// The audio the live route feeds the pipeline: the Load's declared codec and the carried
-/// track's width. A conversion's output codec (AAC) is never under suspicion
+/// The audio of the live route: its codec and the carried track's width, whatever the start
+/// makes of it on the way to the pipeline. A conversion's output codec (AAC) is never under suspicion
 /// (`open_recovery::suspect`), so a transcode route answers harmlessly too.
 pub(crate) fn fed_audio(ps: &PlaybackSession) -> Option<super::open_recovery::FedAudio> {
     (!ps.stream_acodec.is_empty())
@@ -8047,8 +8047,8 @@ pub(crate) fn open_recovery_failure(
 }
 
 /// A Load started on this request's route (`player::engine::start_bufferfeed_inner`).
-pub(crate) fn note_open_recovery_load(ps: &mut PlaybackSession) {
-    ps.open_recovery.on_load_started();
+pub(crate) fn note_open_recovery_load(ps: &mut PlaybackSession, own_audio: bool) {
+    ps.open_recovery.on_load_started(own_audio);
 }
 
 /// The current Engine presented its first picture; a proof the conversion earned, if any.

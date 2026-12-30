@@ -512,6 +512,21 @@ mod tests {
         assert!(!Capabilities::of(&no_row, DvCapability::Unknown).pipeline_audio_codecs().contains(&"dts"), "no DTS row, no DTS");
     }
 
+    /// A stored row for a format the app converts or bypasses with takes nothing from the profile.
+    #[test]
+    fn a_stored_truehd_row_leaves_truehd_announced_on_its_routes() {
+        use nj_platform::devcaps::{AudioRoute, AudioRow, Refusal};
+        let row = Refusal { codec: "truehd".into(), channels: 8, build: "B".into() };
+        for route in [AudioRoute::GstPassthrough, AudioRoute::ConvertAc3] {
+            let mut c = Caps { audio_converter: true, ..Caps::assumed() };
+            c.audio_routes[AudioRow::Truehd.index()] = route;
+            let c = c.minus(std::slice::from_ref(&row), "B");
+            let caps = Capabilities::of(&c, DvCapability::Unknown);
+            assert!(caps.audio_codecs().contains(&"truehd"), "{route:?}");
+            assert!(caps.audio_channel_limits().contains(&("truehd", 8)), "{route:?}");
+        }
+    }
+
     #[test]
     fn what_is_not_measured_says_so() {
         let c = Caps::assumed();

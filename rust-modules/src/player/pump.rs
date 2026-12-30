@@ -675,7 +675,7 @@ fn recover_refused_audio(
     match step.action {
         Action::Pass => return None,
         Action::Convert(audio) => {
-            super::log(&format!("audio recovery: {failure:?} with native {} before any picture", audio.codec));
+            super::log(&format!("audio recovery: {failure:?} with {} audio before any picture", audio.codec));
             crate::route::convert_refused_audio(ps, &audio, offset_secs)?;
         }
         Action::EncodeVideo => {

@@ -1231,8 +1231,6 @@ impl Caps {
         out
     }
 
-    /// This value less the stored `rows` watched on `build`. Pure, monotone and
-    /// idempotent: it only ever removes.
     /// DTS for a receiver: its core is sent as IEC 61937 bursts in stereo PCM and decoded by the
     /// receiver, so the set's DTS decoder row, its channel ceiling, a decoder ranked off and a
     /// stored refusal of the `DTS` declaration no longer apply. Any width is admitted up to
@@ -1246,9 +1244,13 @@ impl Caps {
         self
     }
 
+    /// This value less the stored `rows` watched on `build`, those of
+    /// [`CONVERTED_AUDIO_CODECS`] aside: the pipeline has no name for such a format, so it never
+    /// refused one. Pure, monotone and idempotent: it only ever removes.
     pub fn minus(&self, rows: &[Refusal], build: &str) -> Caps {
         let mut next = self.clone();
-        for row in rows.iter().filter(|row| row.watched_on(build)) {
+        let named = |row: &&Refusal| !CONVERTED_AUDIO_CODECS.split(',').any(|c| c == audio_codec_id(&row.codec));
+        for row in rows.iter().filter(|row| row.watched_on(build)).filter(named) {
             limit_codec(&mut next, &row.codec, refusal_ceiling(row.channels));
         }
         next
@@ -2312,6 +2314,11 @@ mod tests {
         assert_eq!(caps.minus(&[row("6.5.3-46")], "6.5.3-47"), caps, "another build is not evidence");
         assert_eq!(caps.minus(&[row("")], "6.5.3-47"), caps, "an untagged row is not evidence");
         assert_eq!(caps.minus(&[row("")], ""), caps, "an unnamed set applies nothing");
+        // A format the pipeline has no name for was never refused by it.
+        for codec in CONVERTED_AUDIO_CODECS.split(',') {
+            let stored = Refusal { codec: codec.into(), channels: 8, build: "6.5.3-47".into() };
+            assert_eq!(caps.minus(&[stored], "6.5.3-47"), caps, "{codec}");
+        }
         let _boot = caps_on_this_thread_for_test(caps.clone());
         {
             let _fw = firmware_on_this_thread_for_test("kisscurl-koli", "6.5.3-47");
@@ -2363,8 +2370,8 @@ mod tests {
         assert!(!no_ac3.converts_audio("truehd"), "AC-3 is what the pipeline is fed");
     }
 
-    /// A refused conversion narrows exactly like a refused native feed, so the recovery's retry and
-    /// a learned row both send the track to the server.
+    /// A refused conversion narrows exactly like a refused native feed, so the recovery's retry
+    /// sends the track to the server.
     #[test]
     fn a_refusal_narrows_converted_audio_too() {
         let on = Caps { audio_converter: true, ..Caps::assumed() };

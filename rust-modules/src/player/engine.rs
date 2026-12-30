@@ -1058,6 +1058,13 @@ fn audio_payload_codec(codec: &str) -> Option<(&'static str, u8)> {
     }
 }
 
+/// Does a Load declaring `declared` give the pipeline the format of the `codec` track itself? Not
+/// so for converted audio, the audio bypass, the DD+ carrier and the PCM bursts, whose refusal
+/// says nothing about the track.
+fn declares_own_audio(codec: &str, declared: &str) -> bool {
+    audio_payload_codec(codec).is_some_and(|(own, _)| own == declared)
+}
+
 /// The Load's audio declaration for a streamed track: the pipeline's own name for audio it decodes
 /// ([`audio_payload_codec`]), else AC-3 when this attempt converts the track on the television
 /// (`ff_audio_convert.rs`; `converted` is then true), else `None` — a codec the Load cannot name.
@@ -2050,7 +2057,9 @@ fn start_bufferfeed_inner(
 
     // Every Load of this request counts for the C3 audio recovery: the conversion's proof is its
     // own reload's first picture, with no other Load in between.
-    crate::route::note_open_recovery_load(ps);
+    // A track that goes to the server is declared but never fed.
+    let own_audio = !audio_to_server && declares_own_audio(&crate::route::stream_acodec(ps), audio_declared);
+    crate::route::note_open_recovery_load(ps, own_audio);
     // the media thread constructs + loads + runs the loop (owns the GMainContext)
     let payload_ptr = threads::SendPtr(payload_c.as_ptr() as *mut c_char);
     let native_epoch = native_start.epoch();
@@ -6393,6 +6402,10 @@ mod sink_envelope_tests {
         for codec in ["truehd", "flac", "", "unknown"] {
             assert_eq!(audio_payload_codec(codec), None);
         }
+        assert!(declares_own_audio("dca", "DTS") && declares_own_audio("eac3", "AC3 PLUS"));
+        for (codec, declared) in [("dts", "none (audio bypass)"), ("dts", "PCM"), ("dts", "AC3 PLUS"), ("truehd", "AC3"), ("flac", "AC3")] {
+            assert!(!declares_own_audio(codec, declared), "{codec} as {declared}");
+        }
         let ps = crate::route::PlaybackSession::IDLE;
         let payload = build_av_payload(&ps, "H264", "DTS", ENVELOPE_FHD60, &ConvertPlan::default());
         assert!(payload.contains(r#""audio":"DTS""#));
@@ -7138,6 +7151,65 @@ mod backpressured_audio_tests {
         run_ticks(&mut eng);
         assert_eq!(eng.max_fed_audio_pts, 0, "stale audio must not reach the sink");
         assert_eq!(eng.audio_stale_dropped, QUEUED as u32);
+    }
+}
+
+/// **A refused start teaches only about a format the pipeline was given** (`route::open_recovery`):
+/// real starts on the host sink, then a refusal that names the audio and one that does not.
+#[cfg(all(test, feature = "hostsim"))]
+mod refused_start_record_tests {
+    use super::*;
+    use crate::route::open_recovery::{Action, OpenFacts, OpenFailure};
+    use nj_platform::devcaps::{AudioRoute, AudioRow, Caps};
+
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            nj_platform::devcaps::set_audio_route(AudioRow::Dts, AudioRow::Dts.default_route());
+            crate::player::ffi_host::reset_native_lifecycle_for_test();
+            SHARED.test_force_native_idle();
+            SHARED.reset_session();
+            TX.reset();
+            crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
+        }
+    }
+
+    #[test]
+    fn only_a_start_that_gave_the_pipeline_the_tracks_own_format_is_recorded() {
+        let _serial = nj_base::testlock::serial();
+        let mut caps = Caps { audio: "aac,ac3,eac3,dts,opus".into(), audio_converter: true, ..Caps::assumed() };
+        caps.opus_max_channels = 2;
+        let _caps = nj_platform::devcaps::caps_on_this_thread_for_test(caps);
+        for (codec, channels, dts, own) in [
+            ("truehd", 8, AudioRoute::DecodeOnTv, false), // converted to AC-3
+            ("dts", 6, AudioRoute::ConvertAc3, false),
+            ("dts", 6, AudioRoute::ServerTranscode, false),
+            ("dts", 6, AudioRoute::DecodeOnTv, true),
+            ("opus", 2, AudioRoute::DecodeOnTv, true),
+        ] {
+            let _cleanup = Cleanup;
+            nj_platform::devcaps::set_audio_route(AudioRow::Dts, dts);
+            for num in [Some(200), Some(601)] {
+                SHARED.reset_session();
+                TX.reset();
+                let mut ps = crate::route::PlaybackSession::IDLE;
+                crate::route::reset_player_control_for_test(&ps);
+                crate::player::ffi_host::reset_native_lifecycle_for_test();
+                let mut pa = crate::player::adapter::PlayerAdapter::new(unsafe { MainThread::assume() });
+                assert!(crate::route::set_stream_declaration(&mut ps, "h264", codec, 24.0,
+                    Default::default(), false));
+                assert!(crate::route::set_synthetic_audio_channels(&mut ps, channels, 48_000, "", false));
+                crate::route::set_url(&mut ps, "http://127.0.0.1:9/refused.mkv");
+                assert!(start_bufferfeed(&mut ps, &mut pa), "{codec}");
+
+                let facts = OpenFacts { failure: OpenFailure::Refused { num }, audio: crate::route::fed_audio(&ps),
+                    seen_picture: false, forced: false, pending_original: false, video_native: true, auto_original: false };
+                let step = crate::route::open_recovery_failure(&mut ps, &facts);
+                assert!(matches!(step.action, Action::Convert(_)), "{codec} {num:?}: the play still goes to the server");
+                assert_eq!(step.record.is_some(), own && num == Some(200), "{codec} {num:?}: by name");
+                teardown(&mut ps, &mut pa, true);
+            }
+        }
     }
 }
 
