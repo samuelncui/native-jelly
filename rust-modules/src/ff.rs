@@ -9947,10 +9947,22 @@ pub(crate) fn demux(
                             "ff: seek {}s rv={sr}",
                             seek_ns / 1_000_000_000
                         ));
+                        // An in-place seek that failed has nothing to read until the pump asks again or
+                        // reloads: the lanes refuse the old position, so they would never make this
+                        // thread wait, and at the end of the file nobody would be left to ask. Teardown
+                        // aborts the lanes before it joins. A fresh Load (generation 0) reads on.
+                        if sr < 0 && generation != 0 {
+                            while SHARED.demux_seek.lock().unwrap().is_none()
+                                && !crate::aq::aq_is_aborted(aq_p)
+                            {
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            }
+                            if crate::aq::aq_is_aborted(aq_p) {
+                                break;
+                            }
+                            continue;
+                        }
                         if sr >= 0 {
-                            // A failed seek leaves the reader where it was. For an in-place seek what
-                            // it reads there is no landing, and stays refused until the pump asks again
-                            // or reloads. A fresh Load's lanes take it: the resume starts there instead.
                             crate::aq::aq_reads_under(aq_p, generation);
                             crate::aq::aq_reads_under(aqa_p, generation);
                         }
