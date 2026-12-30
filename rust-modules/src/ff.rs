@@ -2411,6 +2411,9 @@ struct AvioState {
     /// FFmpeg may heal it through `seek_cb`; only an operation that still returns failure may
     /// publish it to the player.
     io_failed: bool,
+    /// The last reposition asked of `seek_cb` ended with the reopen refused. Matroska's seek drops
+    /// that answer, so `av_seek_frame` alone cannot say it.
+    reposition_refused: bool,
     /// Time spent inside successful body reads only. Request setup, PMS JIT production, TTFB and
     /// demux/probe work intentionally stay out of this network-rate clock and remain in the
     /// enclosing segment's total acquisition clock.
@@ -3098,6 +3101,7 @@ extern "C" fn seek_cb(op: *mut c_void, offset: i64, whence: c_int) -> i64 {
         if let Some(cs) = hopped_to_tls {
             s.src = Src::Curl(cs);
         }
+        s.reposition_refused = !ok;
         if !ok {
             return -1;
         }
@@ -5036,6 +5040,7 @@ unsafe fn hls_input(
             bounce: Vec::new(),
             bounce_pos: 0,
             heal: HealBudget::default(),
+            reposition_refused: false,
         }),
         avio: std::ptr::null_mut(),
         fmt: std::ptr::null_mut(),
@@ -9452,6 +9457,7 @@ pub(crate) fn demux(
                     bounce: Vec::new(),
                     bounce_pos: 0,
                     heal: HealBudget::default(),
+                    reposition_refused: false,
                 });
                 let buf = av_malloc(65536) as *mut u8;
                 if buf.is_null() {
@@ -9944,17 +9950,21 @@ pub(crate) fn demux(
                         let ts = av_rescale_q(seek_ns, NS_TB, stream_time_base(vst));
                         // Fence completed renders from the old position before new packets arrive.
                         crate::player::ass_source::seek(ass_generation);
+                        state.reposition_refused = false;
                         let sr = av_seek_frame(fmt, vi, ts, AVSEEK_FLAG_BACKWARD);
+                        let refused = state.reposition_refused;
+                        let failed = sr < 0 || refused;
                         crate::player::log(&format!(
-                            "ff: seek {}s rv={sr}",
-                            seek_ns / 1_000_000_000
+                            "ff: seek {}s rv={sr}{}",
+                            seek_ns / 1_000_000_000,
+                            if refused { " (reopen refused)" } else { "" }
                         ));
                         // A failed seek to a generation the lanes do not take yet leaves nothing to read
                         // until the pump asks again or reloads: they refuse what would be read, so they
                         // would never make this thread wait, and at the end of the file nobody would be
                         // left to ask. Teardown aborts the lanes before it joins. Under the generation
                         // they take already (a fresh Load; a repeat of a seek that has landed) it reads on.
-                        if sr < 0 && generation != reading {
+                        if failed && generation != reading {
                             while SHARED.demux_seek.lock().unwrap().is_none()
                                 && !crate::aq::aq_is_aborted(aq_p)
                             {
@@ -9965,7 +9975,7 @@ pub(crate) fn demux(
                             }
                             continue;
                         }
-                        if sr >= 0 {
+                        if !failed {
                             crate::aq::aq_reads_under(aq_p, generation);
                             crate::aq::aq_reads_under(aqa_p, generation);
                             reading = generation;

@@ -1177,10 +1177,17 @@ fn a_seek_past_a_parked_demuxer_delivers_only_what_was_read_after_it() {
     );
 }
 
-/// `generate`'s film as MPEG-TS. It has no index, so a seek reads the file to find its place and
-/// says when it cannot; Matroska's reports success either way.
+/// The film of the failed-seek tests, as each of the two containers. Their demuxers answer a refused
+/// reopen differently: MPEG-TS reads the file to find its place and fails the seek, Matroska looks its
+/// place up in the index and reports success whatever the reopen said.
+const FAILED_SEEK_FILMS: [(&str, fn(&Path) -> PathBuf); 2] = [("mkv", generate_mkv), ("ts", generate_ts)];
+
+fn generate_mkv(dir: &Path) -> PathBuf {
+    generate(dir, 0.0, 30, 30)
+}
+
 fn generate_ts(dir: &Path) -> PathBuf {
-    let film = generate(dir, 0.0, 30, 30);
+    let film = generate_mkv(dir);
     let out = dir.join("film.ts");
     let status = Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-y", "-i"])
@@ -1196,8 +1203,8 @@ fn generate_ts(dir: &Path) -> PathBuf {
 /// A demuxer whose in-place seek back to `FAILED_SEEK_TARGET_NS` has just failed: it was parked on
 /// the full video lane, well past the target, and the server refused the connection the seek needed.
 /// The server answers again from here on.
-fn prepare_with_a_failed_seek(tag: &str) -> Option<Prepared> {
-    let mut p = prepare_with(tag, generate_ts)?;
+fn prepare_with_a_failed_seek(tag: &str, film: fn(&Path) -> PathBuf) -> Option<Prepared> {
+    let mut p = prepare_with(tag, film)?;
     assert!(wait_for_a_full_video_lane(&mut p.run), "PRECONDITION: the video lane is full");
     p._server.refuse.store(usize::MAX, Ordering::Release);
     for lane in [p.run.video_lane(), p.run.audio_lane()] {
@@ -1256,14 +1263,16 @@ fn ask_for_failed_seek_target() {
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI - see the module doc"]
 fn a_failed_in_place_seek_waits_for_the_next_request() {
     let _g = nj_base::testlock::serial();
-    let Some(mut p) = prepare_with_a_failed_seek("seek-refused") else {
-        return;
-    };
-    assert!(!p.run.finished(), "the demuxer is still there to be asked again");
-    assert!(!SHARED.demux_failed.load(Ordering::Acquire), "and has not failed the stream");
-    ask_for_failed_seek_target();
-    let (pts, _) = first_video_au(&mut p.run, FIRST_AUDIO_DEADLINE).expect("the retry delivers video");
-    assert!((pts - FAILED_SEEK_TARGET_NS).abs() < 1_500_000_000, "the retry lands at the target, got {pts} ns");
+    for (kind, film) in FAILED_SEEK_FILMS {
+        let Some(mut p) = prepare_with_a_failed_seek(&format!("seek-refused-{kind}"), film) else {
+            return;
+        };
+        assert!(!p.run.finished(), "{kind}: the demuxer is still there to be asked again");
+        assert!(!SHARED.demux_failed.load(Ordering::Acquire), "{kind}: and has not failed the stream");
+        ask_for_failed_seek_target();
+        let (pts, _) = first_video_au(&mut p.run, FIRST_AUDIO_DEADLINE).expect("the retry delivers video");
+        assert!((pts - FAILED_SEEK_TARGET_NS).abs() < 1_500_000_000, "{kind}: the retry lands at the target, got {pts} ns");
+    }
 }
 
 /// **A retry that fails after the seek has landed leaves the reader reading.** The pump asked again
@@ -1273,23 +1282,25 @@ fn a_failed_in_place_seek_waits_for_the_next_request() {
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI - see the module doc"]
 fn a_failed_retry_of_a_landed_seek_reads_on() {
     let _g = nj_base::testlock::serial();
-    let Some(mut p) = prepare_with("retry-refused", generate_ts) else {
-        return;
-    };
-    assert!(wait_for_a_full_video_lane(&mut p.run), "PRECONDITION: the video lane is full");
-    for lane in [p.run.video_lane(), p.run.audio_lane()] {
-        crate::aq::aq_take_only(lane, 1);
+    for (kind, film) in FAILED_SEEK_FILMS {
+        let Some(mut p) = prepare_with(&format!("retry-refused-{kind}"), film) else {
+            return;
+        };
+        assert!(wait_for_a_full_video_lane(&mut p.run), "{kind}: PRECONDITION: the video lane is full");
+        for lane in [p.run.video_lane(), p.run.audio_lane()] {
+            crate::aq::aq_take_only(lane, 1);
+        }
+        drain_lanes(&mut p.run);
+        ask_for_failed_seek_target();
+        first_video_au(&mut p.run, FIRST_AUDIO_DEADLINE).expect("PRECONDITION: the seek lands");
+        assert!(wait_for_a_full_video_lane(&mut p.run), "{kind}: PRECONDITION: the video lane is full again");
+        p._server.refuse.store(1, Ordering::Release);
+        ask_for_failed_seek_target();
+        drain_lanes(&mut p.run);
+        wait_for_the_seek_to_be_taken();
+        assert!(wait_for_a_full_video_lane(&mut p.run), "{kind}: the demuxer stopped reading");
+        assert_eq!(p._server.refuse.load(Ordering::Acquire), 0, "PRECONDITION: the retry's connection was refused");
     }
-    drain_lanes(&mut p.run);
-    ask_for_failed_seek_target();
-    first_video_au(&mut p.run, FIRST_AUDIO_DEADLINE).expect("PRECONDITION: the seek lands");
-    assert!(wait_for_a_full_video_lane(&mut p.run), "PRECONDITION: the video lane is full again");
-    p._server.refuse.store(1, Ordering::Release);
-    ask_for_failed_seek_target();
-    drain_lanes(&mut p.run);
-    wait_for_the_seek_to_be_taken();
-    assert!(wait_for_a_full_video_lane(&mut p.run), "the demuxer stopped reading");
-    assert_eq!(p._server.refuse.load(Ordering::Acquire), 0, "PRECONDITION: the retry's connection was refused");
 }
 
 /// Teardown aborts the lanes and joins, so the wait for a new request has to end on that.
@@ -1297,17 +1308,19 @@ fn a_failed_retry_of_a_landed_seek_reads_on() {
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI - see the module doc"]
 fn a_demuxer_waiting_after_a_failed_seek_stops_when_its_lanes_are_aborted() {
     let _g = nj_base::testlock::serial();
-    let Some(mut p) = prepare_with_a_failed_seek("seek-stopped") else {
-        return;
-    };
-    assert!(!p.run.finished(), "PRECONDITION: the demuxer is waiting");
-    crate::aq::aq_abort(p.run.video_lane());
-    crate::aq::aq_abort(p.run.audio_lane());
-    let until = Instant::now() + FIRST_AUDIO_DEADLINE;
-    while !p.run.finished() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(5));
+    for (kind, film) in FAILED_SEEK_FILMS {
+        let Some(mut p) = prepare_with_a_failed_seek(&format!("seek-stopped-{kind}"), film) else {
+            return;
+        };
+        assert!(!p.run.finished(), "{kind}: PRECONDITION: the demuxer is waiting");
+        crate::aq::aq_abort(p.run.video_lane());
+        crate::aq::aq_abort(p.run.audio_lane());
+        let until = Instant::now() + FIRST_AUDIO_DEADLINE;
+        while !p.run.finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(p.run.finished(), "{kind}: the demuxer did not stop");
     }
-    assert!(p.run.finished(), "the demuxer did not stop");
 }
 
 /// Actual bundled demux + loopback transport + real AU queues: Opus is raw,
