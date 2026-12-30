@@ -231,6 +231,18 @@ fn every_field_reports_the_page_whose_list_shows_it() {
     assert_eq!(fields_of(&audio), &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack]);
 }
 
+/// The breadcrumb names the page Back returns to, so Audio output's is Video & playback.
+#[test]
+fn the_breadcrumb_names_the_page_back_returns_to() {
+    let _serial = nj_base::testlock::serial();
+    let root = nj_platform::i18n::msg::settings_title();
+    for (kind, parent) in [(Kind::Playback, root), (Kind::AudioSubtitles, root), (Kind::AdvancedAudio, Kind::Playback.title())] {
+        let page = PreferencesPage::new(EntryId(0), kind);
+        assert_eq!(page.view().header.crumb, Some(parent), "{kind:?}, over the title");
+        assert_eq!(page.crumb(&context(0)).as_deref(), Some(parent), "{kind:?}");
+    }
+}
+
 /// The HBR Plugin row is offered only where LG's liblxa is (`hbr_row`), last on Audio output;
 /// without it the list is exactly what it was.
 #[test]

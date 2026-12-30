@@ -114,6 +114,13 @@ impl Kind {
             Kind::AdvancedAudio => nj_platform::i18n::msg::settings_audio_advanced(),
         }
     }
+    /// The page this one was opened from, where Back returns to: the breadcrumb.
+    fn opened_from(self) -> &'static str {
+        match self {
+            Kind::Playback | Kind::AudioSubtitles => nj_platform::i18n::msg::settings_title(),
+            Kind::AdvancedAudio => Kind::Playback.title(),
+        }
+    }
     fn word(self) -> &'static str {
         match self { Kind::Playback => word::PLAYBACK, Kind::AudioSubtitles => word::AUDIO, Kind::AdvancedAudio => word::ADVANCED_AUDIO }
     }
@@ -465,7 +472,7 @@ impl PreferencesPage {
         s
     }
     fn view(&self) -> TableScreen<'_> {
-        TableScreen::new(Header::new(RouteLayout::screen(), Some(nj_platform::i18n::msg::settings_title()),
+        TableScreen::new(Header::new(RouteLayout::screen(), Some(self.state.kind.opened_from()),
             self.state.kind.title(), &self.copy).with_panel(self.panel.as_ref()), &self.form.table, GroupId(0), self.entry).keyed(&self.form)
     }
     /// A newer sound output reading (and the link of its round) rebuilds the panel.
@@ -1073,7 +1080,7 @@ impl Screen<InnerHost> for PreferencesPage {
         &self.state
     }
     fn crumb(&self, _cx: &Cx<'_, InnerHost>) -> Option<Cow<'_, str>> {
-        Some(Cow::Borrowed(nj_platform::i18n::msg::settings_title()))
+        Some(Cow::Borrowed(self.state.kind.opened_from()))
     }
     fn prepare(&mut self, _b: &mut Budget, _cx: &Cx<'_, InnerHost>) {
         self.follow_readings();
