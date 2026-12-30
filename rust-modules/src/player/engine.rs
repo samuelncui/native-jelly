@@ -1832,6 +1832,9 @@ fn start_bufferfeed_inner(
     let mut aqa_box: Option<Box<AuQueue>> = None;
     let mut stream_th = None;
     let source;
+    // The seek armed for this first open, if any. Read before the demux thread exists: it takes the
+    // request once it has opened the file.
+    let armed_seek = SHARED.demux_seek.lock().unwrap().map(|seek| seek.target_ns);
 
     if stream {
         let su = crate::catalog::StreamUrl::parse(&url); // the typed layer's URL splitter
@@ -1887,6 +1890,10 @@ fn start_bufferfeed_inner(
                 // and teardown both read it straight off SHARED.
                 SHARED.hs_ptr.store(std::ptr::null_mut(), Ordering::Release);
                 return Err(crate::route::RouteStartResult::StartFailed);
+            }
+            #[cfg(test)]
+            if let Some(probe) = AFTER_DEMUX_SPAWN.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                probe();
             }
         }
         aqv_box = Some(qv);
@@ -1945,7 +1952,7 @@ fn start_bufferfeed_inner(
         None
     };
 
-    let (rebase_pending, anchor_at_rebase) = first_keyframe_rebase();
+    let (rebase_pending, anchor_at_rebase) = first_keyframe_rebase(armed_seek.is_some());
     let eng = Engine {
         route_start: route_attempt,
         native_epoch,
@@ -1982,10 +1989,7 @@ fn start_bufferfeed_inner(
         report_th,
         report_stop: Some(report_stop),
         preview_abandon: false,
-        dv_start: dv_start_for(ps, {
-            let armed = *SHARED.demux_seek.lock().unwrap();
-            armed.map(|seek| seek.target_ns)
-        }),
+        dv_start: dv_start_for(ps, armed_seek),
     };
     // Select this session's direct-play seek mode (`SeekMode`, mod.rs, whose SCOPE note argues why
     // it is per session). `feed_stream` can downgrade it to `Reload` mid-session (the pipeline was
@@ -2062,12 +2066,12 @@ pub(crate) fn arm_offset_rebase(offset_ns: i64) {
 }
 
 /// What a new Engine's first keyframe does, as `(rebase_pending, anchor_at_rebase)`. A seek armed
-/// for the FIRST open (resume, or reload_at), or a conversion started at an offset
+/// (`seek_armed`) for the FIRST open (resume, or reload_at), or a conversion started at an offset
 /// ([`arm_offset_rebase`], taken here once), rebases it to fed-pts 0 so the pipeline sees a 0-based
 /// timeline identical to fresh play. Plain fresh play does not (its first keyframe is already ~0).
-fn first_keyframe_rebase() -> (bool, bool) {
+fn first_keyframe_rebase(seek_armed: bool) -> (bool, bool) {
     let anchor = SHARED.offset_rebase.swap(false, Ordering::Relaxed);
-    (SHARED.demux_seek.lock().unwrap().is_some() || anchor, anchor)
+    (seek_armed || anchor, anchor)
 }
 
 /// Resume/seek AT the first Load. A direct-play item seeks the demuxer (av_seek via arm_seek).
@@ -2182,6 +2186,11 @@ fn reload_transcode_start(ps: &mut crate::route::PlaybackSession, pa: &mut super
 /// exactly once, at the user's target.
 #[cfg(test)]
 pub(super) static RELOAD_AT_LOG: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+
+/// Run once, straight after `start_bufferfeed` has spawned the demux thread (test probe): stands in
+/// for a thread that runs that far ahead before this one goes on.
+#[cfg(test)]
+static AFTER_DEMUX_SPAWN: std::sync::Mutex<Option<fn()>> = std::sync::Mutex::new(None);
 
 pub(crate) fn reload_at(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter, target_ns: i64) -> ReloadOutcome {
     #[cfg(test)]
@@ -5289,7 +5298,7 @@ mod offset_reload_tests {
         let mut eng = super::prime_livelock_tests::engine_after_reload();
         // As `start_bufferfeed` builds the Engine for this Load, and as the pump's loadCompleted arm
         // then primes it (`pump::prime_before_play`: a rebase primes before Play).
-        (eng.rebase_pending, eng.anchor_at_rebase) = first_keyframe_rebase();
+        (eng.rebase_pending, eng.anchor_at_rebase) = first_keyframe_rebase(false);
         eng.prime_play = eng.rebase_pending;
         assert!(!SHARED.offset_rebase.load(Ordering::Relaxed), "the Engine took the arm");
 
@@ -6860,6 +6869,30 @@ mod off_frame_release_tests {
         crate::player::ffi_host::reset_native_lifecycle_for_test();
         crate::player::ffi_host::force_clocksink_for_test(true);
         crate::player::adapter::PlayerAdapter::new(unsafe { MainThread::assume() })
+    }
+
+    /// A demux thread that opens its file quickly takes the armed seek while the Engine is still
+    /// being built. The resume is rebased all the same.
+    #[test]
+    fn a_resume_is_rebased_although_the_demuxer_has_taken_its_seek() {
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        let _serial = nj_base::testlock::serial();
+        let mut pa = arm(&ps);
+        let _cleanup = Cleanup;
+        // A port nobody listens on: the demux thread itself ends at its open.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        crate::route::set_url(&mut ps, &format!("http://127.0.0.1:{port}/film.mkv"));
+        assert!(crate::route::set_stream_declaration(&mut ps, "h264", "aac", 25.0, Default::default(), false));
+        arm_seek(600_000_000_000);
+        *AFTER_DEMUX_SPAWN.lock().unwrap() = Some(|| {
+            SHARED.demux_seek.lock().unwrap().take();
+        });
+
+        let outcome = start_bufferfeed_tracked(&mut ps, &mut pa);
+        assert!(matches!(outcome, BufferfeedStartOutcome::Launched(_)), "PRECONDITION: {outcome:?}");
+        assert!(AFTER_DEMUX_SPAWN.lock().unwrap().is_none(), "PRECONDITION: the seek was taken");
+        assert!(pa.engine().expect("the Engine").rebase_pending, "the resume lost its rebase");
+        stop_bufferfeed(&mut ps, &mut pa);
     }
 
     #[test]
