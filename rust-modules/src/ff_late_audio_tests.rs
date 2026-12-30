@@ -192,8 +192,8 @@ fn first_audio_and_video_bytes_before_it(path: &Path) -> (f64, u64) {
 pub(super) struct FileServer {
     pub(super) port: u16,
     stop: std::sync::Arc<AtomicBool>,
-    /// While set, a new connection is closed unanswered; one already being served goes on.
-    refuse: std::sync::Arc<AtomicBool>,
+    /// How many of the next connections are closed unanswered; one already being served goes on.
+    refuse: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl FileServer {
@@ -204,13 +204,15 @@ impl FileServer {
         listener.set_nonblocking(true).expect("set_nonblocking");
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let accept_stop = stop.clone();
-        let refuse = std::sync::Arc::new(AtomicBool::new(false));
+        let refuse = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let accept_refuse = refuse.clone();
         std::thread::spawn(move || {
             while !accept_stop.load(Ordering::Acquire) {
                 match nj_base::testnet::accept(&listener) {
                     Ok((mut s, _)) => {
-                        if accept_refuse.load(Ordering::Acquire) {
+                        let left = accept_refuse.load(Ordering::Acquire);
+                        // Exchanged, so that a count the test has just cleared is not counted down.
+                        if left > 0 && accept_refuse.compare_exchange(left, left - 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                             continue;
                         }
                         let (body, stop) = (body.clone(), accept_stop.clone());
@@ -1196,14 +1198,23 @@ fn generate_ts(dir: &Path) -> PathBuf {
 /// The server answers again from here on.
 fn prepare_with_a_failed_seek(tag: &str) -> Option<Prepared> {
     let mut p = prepare_with(tag, generate_ts)?;
-    let until = Instant::now() + FIRST_AUDIO_DEADLINE;
-    while !crate::aq::aq_would_park(p.run.video_lane()) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(crate::aq::aq_would_park(p.run.video_lane()), "PRECONDITION: the video lane is full");
-    p._server.refuse.store(true, Ordering::Release);
+    assert!(wait_for_a_full_video_lane(&mut p.run), "PRECONDITION: the video lane is full");
+    p._server.refuse.store(usize::MAX, Ordering::Release);
     for lane in [p.run.video_lane(), p.run.audio_lane()] {
         crate::aq::aq_take_only(lane, 1);
+    }
+    drain_lanes(&mut p.run);
+    ask_for_failed_seek_target();
+    wait_for_the_seek_to_be_taken();
+    // Long enough for the refused seek, and for a demuxer that reads on to get somewhere with it.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(crate::aq::aq_bytes(p.run.video_lane()), 0, "PRECONDITION: the seek failed, so nothing is queued");
+    p._server.refuse.store(0, Ordering::Release);
+    Some(p)
+}
+
+fn drain_lanes(run: &mut DemuxRun) {
+    for lane in [run.video_lane(), run.audio_lane()] {
         loop {
             let node = crate::aq::aq_pop(lane, std::ptr::null_mut());
             if node.is_null() {
@@ -1212,17 +1223,22 @@ fn prepare_with_a_failed_seek(tag: &str) -> Option<Prepared> {
             unsafe { libc::free(node as *mut c_void) };
         }
     }
-    ask_for_failed_seek_target();
+}
+
+fn wait_for_the_seek_to_be_taken() {
     let until = Instant::now() + FIRST_AUDIO_DEADLINE;
     while SHARED.demux_seek.lock().unwrap().is_some() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(SHARED.demux_seek.lock().unwrap().is_none(), "PRECONDITION: the demuxer took the seek");
-    // Long enough for the refused seek, and for a demuxer that reads on to get somewhere with it.
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(crate::aq::aq_bytes(p.run.video_lane()), 0, "PRECONDITION: the seek failed, so nothing is queued");
-    p._server.refuse.store(false, Ordering::Release);
-    Some(p)
+}
+
+fn wait_for_a_full_video_lane(run: &mut DemuxRun) -> bool {
+    let until = Instant::now() + FIRST_AUDIO_DEADLINE;
+    while !crate::aq::aq_would_park(run.video_lane()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    crate::aq::aq_would_park(run.video_lane())
 }
 
 const FAILED_SEEK_TARGET_NS: i64 = 2_500_000_000;
@@ -1248,6 +1264,32 @@ fn a_failed_in_place_seek_waits_for_the_next_request() {
     ask_for_failed_seek_target();
     let (pts, _) = first_video_au(&mut p.run, FIRST_AUDIO_DEADLINE).expect("the retry delivers video");
     assert!((pts - FAILED_SEEK_TARGET_NS).abs() < 1_500_000_000, "the retry lands at the target, got {pts} ns");
+}
+
+/// **A retry that fails after the seek has landed leaves the reader reading.** The pump asked again
+/// for a seek that was only slow, and its watchdog ends with the landing: nothing would ask a third
+/// time. The lanes take what is read, so it fills them and waits there as in any playback.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI - see the module doc"]
+fn a_failed_retry_of_a_landed_seek_reads_on() {
+    let _g = nj_base::testlock::serial();
+    let Some(mut p) = prepare_with("retry-refused", generate_ts) else {
+        return;
+    };
+    assert!(wait_for_a_full_video_lane(&mut p.run), "PRECONDITION: the video lane is full");
+    for lane in [p.run.video_lane(), p.run.audio_lane()] {
+        crate::aq::aq_take_only(lane, 1);
+    }
+    drain_lanes(&mut p.run);
+    ask_for_failed_seek_target();
+    first_video_au(&mut p.run, FIRST_AUDIO_DEADLINE).expect("PRECONDITION: the seek lands");
+    assert!(wait_for_a_full_video_lane(&mut p.run), "PRECONDITION: the video lane is full again");
+    p._server.refuse.store(1, Ordering::Release);
+    ask_for_failed_seek_target();
+    drain_lanes(&mut p.run);
+    wait_for_the_seek_to_be_taken();
+    assert!(wait_for_a_full_video_lane(&mut p.run), "the demuxer stopped reading");
+    assert_eq!(p._server.refuse.load(Ordering::Acquire), 0, "PRECONDITION: the retry's connection was refused");
 }
 
 /// Teardown aborts the lanes and joins, so the wait for a new request has to end on that.

@@ -9892,6 +9892,8 @@ pub(crate) fn demux(
                 // Restarted (and the lane's grant withdrawn) by every seek and at loop exit.
                 let mut headroom = PreAudioHeadroom::default();
                 let mut adts_clock = AdtsClock::default();
+                // The seek generation this thread reads under, which the lanes take.
+                let mut reading = 0;
                 SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
                 // INNER read loop
                 loop {
@@ -9947,11 +9949,12 @@ pub(crate) fn demux(
                             "ff: seek {}s rv={sr}",
                             seek_ns / 1_000_000_000
                         ));
-                        // An in-place seek that failed has nothing to read until the pump asks again or
-                        // reloads: the lanes refuse the old position, so they would never make this
-                        // thread wait, and at the end of the file nobody would be left to ask. Teardown
-                        // aborts the lanes before it joins. A fresh Load (generation 0) reads on.
-                        if sr < 0 && generation != 0 {
+                        // A failed seek to a generation the lanes do not take yet leaves nothing to read
+                        // until the pump asks again or reloads: they refuse what would be read, so they
+                        // would never make this thread wait, and at the end of the file nobody would be
+                        // left to ask. Teardown aborts the lanes before it joins. Under the generation
+                        // they take already (a fresh Load; a repeat of a seek that has landed) it reads on.
+                        if sr < 0 && generation != reading {
                             while SHARED.demux_seek.lock().unwrap().is_none()
                                 && !crate::aq::aq_is_aborted(aq_p)
                             {
@@ -9965,6 +9968,7 @@ pub(crate) fn demux(
                         if sr >= 0 {
                             crate::aq::aq_reads_under(aq_p, generation);
                             crate::aq::aq_reads_under(aqa_p, generation);
+                            reading = generation;
                         }
                         headroom.restart(aq_p);
                         SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
