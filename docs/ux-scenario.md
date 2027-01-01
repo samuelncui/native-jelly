@@ -93,8 +93,9 @@ a notch of the wheel moves the page by a fixed distance and leaves the focus whe
 does a pointer resting at the top or bottom edge. A page that fits the screen stays as it is. A
 hover moves the focus and not the page. A click brings the page to what it clicked. A direction key
 moves the focus and the page follows it; if the focus has been scrolled off the screen, the first
-press puts it on the element nearest to the pointer instead. On a list or a panel a notch moves the
-focus by one row, as an arrow key does.
+press puts it on the element in view nearest to the pointer instead. OK does the same there: it
+brings the focus into view and opens nothing, and the next OK opens it. On a list or a panel a notch
+moves the focus by one row, as an arrow key does.
 
 **Nothing in the app requires the pointer** — an IR remote with only a four-way pad reaches every
 control.
