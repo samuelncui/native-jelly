@@ -403,7 +403,8 @@ its ground participate in backdrop discovery, including texture changes and UV c
   withdraw it — `widgets::still_glyph` is the whole rule, graded by an exhaustive table, because
   the clause that failed first was the absent one: the glyph used to be decided by `PosterMark`
   FIRST, so an in-progress tile drew nothing and a Continue Watching deck — almost entirely
-  in-progress tiles — announced nothing and then played.
+  in-progress tiles — announced nothing and then played. In the player's rows of cards (Channels,
+  Episodes) the same glyph in a disc marks the card that plays.
 - An **amber resume BAR** means **how far in you already are**. It is a fact about the item, not a
   promise about the press, so it is drawn wherever there is progress to report, including on a
   shelf that navigates. Hiding it there would hide something true; the triangle beside it was
