@@ -21,6 +21,8 @@ const ENGLISH_SUB: i64 = 4;
 const CHINESE_SUB: i64 = 5;
 const JAPANESE_AUDIO: i64 = 3;
 
+const REFUSAL: &str = r#"{"MediaSources":[],"ErrorCode":"NoCompatibleStream"}"#;
+
 /// An episode as the server answers for it, naming `audio` and `subtitle` as the default indices.
 fn episode(guid: &str, audio: i64, subtitle: i64) -> String {
     format!(
@@ -116,6 +118,36 @@ impl Show {
         commit_subtitle_selection(&mut self.ps, ordinal, id, true);
     }
 
+    fn pick_audio(&mut self, id: i64) {
+        let playing = self.meta.view().playing().expect("playing item");
+        let ordinal = playing.audio.iter().position(|a| a.id == id).expect("audio track");
+        let audio = CarriedAudio::from_stream(&playing.audio[ordinal], ordinal as i32);
+        commit_audio_selection(&mut self.ps, audio);
+    }
+
+    /// Ask, and let a server that refuses it answer.
+    fn land_refused(&mut self) {
+        for _ in 0..1000 {
+            let _ = pump_play(&mut self.ps, &mut self.meta);
+            if !play_pending() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!has_url(&self.ps), "refused");
+    }
+
+    /// The server stops answering for playback, *Try again* fails, the server comes back and
+    /// *Try again* is pressed once more.
+    fn retry_twice_over_an_outage(&mut self) {
+        self.lb.answer_playback_info(REFUSAL);
+        assert!(retry_current_play(&mut self.ps, &mut self.meta, 0, None));
+        self.land_refused();
+        self.lb.answer_playback_info(&playback_info(true, "mkv", STREAMS, None));
+        assert!(retry_current_play(&mut self.ps, &mut self.meta, 0, None));
+        self.land();
+    }
+
     fn tracks(&self) -> (i64, i64) {
         (cur_audio_sid(&self.ps), cur_sub_sid(&self.ps))
     }
@@ -186,16 +218,9 @@ impl Show {
         let mut show = Show::new("", (1, 3), (1, 3));
         show.play_first();
         show.pick_subtitle(CHINESE_SUB);
-        show.lb.answer_playback_info(r#"{"MediaSources":[],"ErrorCode":"NoCompatibleStream"}"#);
+        show.lb.answer_playback_info(REFUSAL);
         show.ask_neighbour(SECOND);
-        for _ in 0..1000 {
-            let _ = pump_play(&mut show.ps, &mut show.meta);
-            if !play_pending() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(!has_url(&show.ps), "refused");
+        show.land_refused();
         show.lb.answer_playback_info(&playback_info(true, "mkv", STREAMS, None));
         show
     }
@@ -257,5 +282,50 @@ fn a_subtitle_turned_off_stays_off_when_the_same_title_is_played_again() {
     clear_url(&mut show.ps);
     show.play_first();
     assert_eq!(show.tracks().1, 0);
+    show.finish();
+}
+
+/// A retry that fails installs no tracks, so the one after it still asks for those that were on.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_second_retry_keeps_the_tracks_that_were_on() {
+    let mut show = Show::new("", (1, 3), (1, 3));
+    show.play_first();
+    show.pick_subtitle(CHINESE_SUB);
+    show.pick_audio(JAPANESE_AUDIO);
+    show.retry_twice_over_an_outage();
+    assert_eq!(show.tracks(), (JAPANESE_AUDIO, CHINESE_SUB));
+    show.finish();
+}
+
+#[test]
+#[cfg(feature = "devtriggers")]
+fn off_stays_off_through_a_retry_that_fails() {
+    let mut show = Show::new("", (1, 3), (1, 3));
+    show.play_first();
+    show.pick_subtitle(0);
+    show.retry_twice_over_an_outage();
+    assert_eq!(show.tracks().1, 0);
+    show.finish();
+}
+
+/// The failed retry's title still holds its tracks; another title asked for plainly does not
+/// take them over.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_new_title_after_a_failed_retry_starts_without_the_old_tracks() {
+    let mut show = Show::new("", (1, 3), (1, 3));
+    show.play_first();
+    show.pick_subtitle(CHINESE_SUB);
+    show.pick_audio(JAPANESE_AUDIO);
+    show.lb.answer_playback_info(REFUSAL);
+    assert!(retry_current_play(&mut show.ps, &mut show.meta, 0, None));
+    show.land_refused();
+    show.lb.answer_playback_info(&playback_info(true, "mkv", STREAMS, None));
+    let rk = crate::jf::ids::rating_key(SECOND);
+    assert!(request_play(&mut show.ps, &mut show.meta, show.lb.sid, &rk, &Show::part(SECOND), "hevc", "eac3", "NJ", "", 0));
+    show.land();
+    assert_eq!(show.tracks().1, ENGLISH_SUB);
+    assert_ne!(show.tracks().0, JAPANESE_AUDIO);
     show.finish();
 }

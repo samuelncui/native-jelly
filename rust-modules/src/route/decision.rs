@@ -6853,11 +6853,13 @@ fn request_play_inner(
             set_c(s.title.as_mut_ptr(), s.title.len(), title);
             set_c(s.ctxline.as_mut_ptr(), s.ctxline.len(), crate::metadata::context_label(ctx));
         }
-        s.cur_audio = None;
-        s.cur_sub_sid = 0;
-        s.cur_sub_sidecar = false;
+        // A retry is the same title: what was on stays until a playable landing replaces it, so
+        // that a retry after a failed one still finds it.
         if retry.is_none() {
-            s.sub_off = false; // a retry is the same title
+            s.cur_audio = None;
+            s.cur_sub_sid = 0;
+            s.cur_sub_sidecar = false;
+            s.sub_off = false;
             s.tracks_installed = false;
         }
         // The outgoing item's enhancement outcome is not this one's; the landing installs its own.
@@ -7531,6 +7533,15 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
         } else {
             (plan.vcodec, plan.acodec, plan.src_vcodec, plan.src_acodec)
         };
+        // A plan with nothing to play turns no track on or off.
+        let (cur_audio, cur_sub_sid, cur_sub_sidecar) = if playable {
+            // Negative = an external sidecar the client draws itself (`sub_render_ordinal`'s own
+            // convention); `None` (Off) never sets `sub_sid` either, so this reads `false` for it.
+            let sidecar = plan.sub_render_ordinal.is_some_and(|ord| ord < 0);
+            (plan.audio, plan.sub_sid, sidecar)
+        } else {
+            (s.cur_audio.take(), s.cur_sub_sid, s.cur_sub_sidecar)
+        };
         let now_ms = s.now_ms;
         let preview = request.as_ref().is_some_and(|r| r.preview);
         *s = PlaybackSession {
@@ -7578,15 +7589,13 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
             cur_sid: plan.sid,
             // The carried track, as `build_stream` froze it from the fetched stream. `None` = the
             // plan names the server default, or its track list was never fetched.
-            cur_audio: plan.audio,
+            cur_audio,
             // the part/show-selected subtitle (0 = none), so the menu checkmark, the timeline report
             // and any later transcode of this item all agree with what the renderer is told below
-            cur_sub_sid: plan.sub_sid,
+            cur_sub_sid,
             sub_off: s.sub_off || plan.sub_off,
             tracks_installed: s.tracks_installed || playable,
-            // Negative = an external sidecar the client draws itself (`sub_render_ordinal`'s own
-            // convention); `None` (Off) never sets `sub_sid` either, so this reads `false` for it.
-            cur_sub_sidecar: plan.sub_render_ordinal.is_some_and(|ord| ord < 0),
+            cur_sub_sidecar,
             cur_sub_delivery: plan.sub_delivery,
             cur_sub_pref_lang: plan.sub_pref_lang,
             sess: plan.sess,
