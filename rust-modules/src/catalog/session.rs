@@ -612,6 +612,11 @@ pub struct Session {
     /// Install-wide, off unless asked for: off, nothing of it is connected or sent.
     #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
     pub(crate) remote_control: bool,
+    /// **…and keep the television in their list while the app is closed**, by the small program that
+    /// holds the connection then (`stores::remote_control::closed`). Means nothing without the switch
+    /// above.
+    #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) remote_control_closed: bool,
     /// **How bright the client-rendered subtitles are drawn** — white, or a rung of the grey
     /// ladder under it. Install-wide like [`Session::playback_quality`], because it answers a fact
     /// about the PANEL (an HDR picture maps graphics white to a searing level) rather than about
@@ -794,6 +799,8 @@ struct CanonicalSessionPreferences {
     compress_library_data: Option<bool>,
     #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
     remote_control: bool,
+    #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    remote_control_closed: bool,
     #[serde(default, deserialize_with = "de_soft_subtitle_tone")]
     subtitle_tone: SubtitleTone,
     #[serde(default, deserialize_with = "de_soft_subtitle_size", skip_serializing_if = "is_default_subtitle_size")]
@@ -862,6 +869,7 @@ impl Default for CanonicalSessionPreferences {
             show_clock: false,
             compress_library_data: None,
             remote_control: false,
+            remote_control_closed: false,
             subtitle_tone: SubtitleTone::White,
             subtitle_size: SubtitleSize::Medium,
             subtitle_position: SubtitlePosition::Low,
@@ -938,6 +946,7 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         show_clock: session.show_clock,
         compress_library_data: session.compress_library_data,
         remote_control: session.remote_control,
+        remote_control_closed: session.remote_control_closed,
         subtitle_tone: session.subtitle_tone,
         subtitle_size: session.subtitle_size,
         subtitle_position: session.subtitle_position,
@@ -1026,6 +1035,7 @@ pub(crate) fn join_canonical(
         show_clock: preferences.show_clock,
         compress_library_data: preferences.compress_library_data,
         remote_control: preferences.remote_control,
+        remote_control_closed: preferences.remote_control_closed,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
@@ -1073,6 +1083,7 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         show_clock: preferences.show_clock,
         compress_library_data: preferences.compress_library_data,
         remote_control: preferences.remote_control,
+        remote_control_closed: preferences.remote_control_closed,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
@@ -4625,6 +4636,27 @@ impl DeferredLoad {
     }
 }
 
+/// The record as it is stored now, for the program that runs beside the app
+/// (`stores::remote_control::closed`): nothing is made up for a record that is not there. `None`: it
+/// could not be read, which says nothing about what is in it.
+///
+/// Whoever asks [`peek`] in that program gets this answer until the next call. It is settled also where
+/// the app's would be read again by itself: that read would come from the storage worker, and hold
+/// [`IO`] and the start of the storage helper against the program's own next one.
+pub(crate) fn read_stored() -> Option<Session> {
+    let _io = io();
+    let read = std::sync::Arc::new(read_live_locked());
+    set_cache_locked(Cached::Settled(read.clone()));
+    match &*read {
+        ReadState::Blocked | ReadState::Locked { .. } => None,
+        read => {
+            let session = session_from_read(read);
+            publish_identities(&session);
+            Some(session)
+        }
+    }
+}
+
 /// Capture read/mint inputs; ordinary saves and identity publication remain deferred.
 /// A marked fallback can migrate during the authority read when canonical storage recovers.
 pub(crate) fn load_capturing_entropy() -> (Session, Option<[u8; 16]>, DeferredLoad) {
@@ -6668,16 +6700,16 @@ mod playback_navigation_preferences_tests {
 
     #[test]
     fn remote_control_is_opt_in_and_round_trips() {
-        for json in ["{}", r#"{"remote_control":"yes"}"#, r#"{"remote_control":null}"#] {
+        for json in ["{}", r#"{"remote_control":"yes","remote_control_closed":1}"#, r#"{"remote_control":null}"#] {
             let session: Session = serde_json::from_str(json).unwrap();
-            assert!(!session.remote_control);
+            assert!(!session.remote_control && !session.remote_control_closed);
             assert!(!serde_json::to_string(&session).unwrap().contains("remote_control"));
         }
-        let session = Session { remote_control: true, ..Default::default() };
+        let session = Session { remote_control: true, remote_control_closed: true, ..Default::default() };
         let (public, protected) = split_canonical(&session).unwrap();
         for restored in [join_canonical(&public, &protected).unwrap(), public_session(&public),
             serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap()] {
-            assert!(restored.remote_control);
+            assert!(restored.remote_control && restored.remote_control_closed);
         }
     }
 

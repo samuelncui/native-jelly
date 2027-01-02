@@ -19,11 +19,14 @@
 //! [`Machine`] is pure: it reads no clock, starts nothing and holds no channel.
 use crate::catalog::ServerId;
 use crate::catalog_fetch::PmsMovie;
-use crate::jf::remote_control::{Command, Play};
+use crate::jf::remote_control::{Command, Play, LIVE_CHANNEL};
 use crate::metadata::TrackChoice;
 use nj_base::eventlog::log;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+
+#[cfg_attr(any(feature = "hostsim", test, not(target_arch = "arm")), allow(dead_code))] // Its `main` is the television's alone.
+pub(crate) mod closed;
 
 const FIRST_PAUSE_MS: u32 = 2_000;
 /// The longest pause. A connection that lived this long starts over at the first one.
@@ -55,12 +58,52 @@ impl Target {
     }
 }
 
+/// How long to wait before the next connection, after one that ended by itself.
+#[derive(Default)]
+struct Pauses {
+    last: u32,
+}
+
+impl Pauses {
+    /// The pause after a connection that lived for `lived` ms, one that could not be made included.
+    fn after(&mut self, lived: u32) -> u32 {
+        self.last = if lived >= LONGEST_PAUSE_MS { FIRST_PAUSE_MS } else { (self.last * 2).clamp(FIRST_PAUSE_MS, LONGEST_PAUSE_MS) };
+        self.last
+    }
+}
+
+/// Why there is no connection, logged once: a server that stays away ends every attempt alike.
+#[derive(Default)]
+struct Told {
+    last: String,
+    /// The line comes from the program that stays while the app is closed: both write one log.
+    app_closed: bool,
+}
+
+impl Told {
+    fn log(&self, what: &str) {
+        log(&format!("remote control{}: {what}", if self.app_closed { " (app closed)" } else { "" }));
+    }
+
+    fn connected(&mut self) {
+        self.log("connected");
+        self.last.clear();
+    }
+
+    fn ended(&mut self, why: String) {
+        if self.last != why {
+            self.log(&format!("not connected: {why}"));
+            self.last = why;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Machine {
     target: Option<Target>,
     /// Since when `target` has been connected, or being connected.
     since: u32,
-    pause: u32,
+    pauses: Pauses,
     /// The end of the pause, while there is one.
     again_at: Option<u32>,
 }
@@ -88,9 +131,7 @@ impl Machine {
 
     /// The connection ended by itself, or could not be made.
     fn ended(&mut self, now: u32) {
-        let lived = now.wrapping_sub(self.since);
-        self.pause = if lived >= LONGEST_PAUSE_MS { FIRST_PAUSE_MS } else { (self.pause * 2).clamp(FIRST_PAUSE_MS, LONGEST_PAUSE_MS) };
-        self.again_at = Some(now.wrapping_add(self.pause));
+        self.again_at = Some(now.wrapping_add(self.pauses.after(now.wrapping_sub(self.since))));
     }
 }
 
@@ -137,18 +178,13 @@ pub(crate) struct Chosen {
 fn chosen(target: Target, play: &Play) -> Result<Chosen, String> {
     let client = target.client().ok_or("the sign-in changed")?;
     let mut item = crate::jf::remote_control::item(client, play)?;
-    let live = item.kind == "TvChannel";
-    let video = item.media_type.as_deref() == Some("Video") && !item.is_folder && item.kind != "Program";
-    if !live && !video {
-        return Err("it is nothing this app plays".into());
-    }
     // A row plays its first version.
     if let Some(at) = play.version.as_ref().and_then(|id| item.media_sources.iter().position(|s| crate::jf::ids::normalize(&s.id) == *id)) {
         item.media_sources.swap(0, at);
     }
     Ok(Chosen {
         movie: crate::catalog_fetch::jf_row::row(&item, client.id(), 0),
-        start_ns: if live { 0 } else { play.start_ns },
+        start_ns: if item.kind == LIVE_CHANNEL { 0 } else { play.start_ns },
         tracks: (play.audio.is_some() || play.subtitle.is_some()).then_some(TrackChoice { audio: play.audio, subtitle: play.subtitle }),
     })
 }
@@ -158,8 +194,7 @@ fn chosen(target: Target, play: &Play) -> Result<Chosen, String> {
 pub(crate) struct RemoteControl {
     machine: Machine,
     link: Option<Link>,
-    /// Why the last attempt ended, so that a server that stays away is logged once.
-    logged: String,
+    told: Told,
     /// The title being looked up, for the sign-in it was chosen under.
     look_up: Option<(Target, Receiver<Result<Chosen, String>>)>,
 }
@@ -212,7 +247,7 @@ impl RemoteControl {
     /// One frame, on the main thread. Never blocks. Returns what other clients asked for.
     pub(crate) fn tick(&mut self, now: u32, wanted: Option<Target>) -> Vec<Command> {
         if wanted.is_none() {
-            self.logged.clear();
+            self.told = Told::default();
         }
         if self.look_up.as_ref().is_some_and(|(target, _)| Some(*target) != wanted) {
             self.look_up = None;
@@ -231,8 +266,7 @@ impl RemoteControl {
         while let Some(link) = &self.link {
             let why = match link.news.try_recv() {
                 Ok(News::Connected) => {
-                    log("remote control: connected");
-                    self.logged.clear();
+                    self.told.connected();
                     continue;
                 }
                 Ok(News::Command(command)) => {
@@ -243,10 +277,7 @@ impl RemoteControl {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => "the worker is gone".into(),
             };
-            if self.logged != why {
-                log(&format!("remote control: not connected: {why}"));
-                self.logged = why;
-            }
+            self.told.ended(why);
             self.link = None;
             self.machine.ended(now);
         }
@@ -322,7 +353,7 @@ mod tests {
     }
 
     /// The request's head, and its body read and dropped.
-    fn request(stream: &TcpStream) -> String {
+    pub(super) fn request(stream: &TcpStream) -> String {
         let mut reader = BufReader::new(stream);
         let mut head = String::new();
         while !head.ends_with("\r\n\r\n") {
@@ -334,7 +365,7 @@ mod tests {
     }
 
     /// Accept a registration and answer it.
-    fn registered(server: &TcpListener, status: &str) {
+    pub(super) fn registered(server: &TcpListener, status: &str) {
         let (mut post, _) = server.accept().unwrap();
         let head = request(&post);
         assert!(head.starts_with("POST /Sessions/Capabilities/Full HTTP/1.1\r\n"), "{head}");
@@ -342,7 +373,7 @@ mod tests {
     }
 
     /// Accept a client's socket and its registration; answers the socket.
-    fn listed(server: &TcpListener) -> TcpStream {
+    pub(super) fn listed(server: &TcpListener) -> TcpStream {
         let (mut socket, _) = server.accept().unwrap();
         let head = request(&socket);
         assert!(head.starts_with("GET /socket HTTP/1.1\r\n") && head.contains("Token=\"sample\""), "{head}");
@@ -380,7 +411,7 @@ mod tests {
         reset_servers_for_test();
     }
 
-    fn say(socket: &mut TcpStream, text: &str) {
+    pub(super) fn say(socket: &mut TcpStream, text: &str) {
         socket.write_all(&[0x81, text.len() as u8]).unwrap();
         socket.write_all(text.as_bytes()).unwrap();
     }

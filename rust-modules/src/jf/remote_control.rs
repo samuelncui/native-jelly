@@ -16,7 +16,7 @@
 //! texts and user names.
 use crate::catalog::Client;
 use nj_net::net::ws::{still_wanted, Event, WebSocket};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
@@ -42,7 +42,7 @@ pub(crate) enum Command {
 }
 
 /// A title to play, as the other client named it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Play {
     /// The item's normalized GUID.
     pub item: String,
@@ -56,12 +56,19 @@ pub(crate) struct Play {
     pub subtitle: Option<i64>,
 }
 
-/// The item a [`Play`] names, as the signed-in user may see it, or why there is none.
+pub(crate) const LIVE_CHANNEL: &str = "TvChannel";
+
+fn plays(item: &super::models::BaseItemDto) -> bool {
+    item.kind == LIVE_CHANNEL || (item.media_type.as_deref() == Some("Video") && !item.is_folder && item.kind != "Program")
+}
+
+/// The item a [`Play`] names, as the signed-in user may see it, or why it cannot be played.
 pub(crate) fn item(client: &Client, play: &Play) -> Result<super::models::BaseItemDto, String> {
     let jf = client.jf().ok_or("not a Jellyfin server")?;
     let user = jf.user_id().ok_or("the server did not say who is signed in")?;
     match jf.get_status(&super::api::Q::new(format!("/Items/{}", play.item)).s("userId", &user).build()) {
-        (Some(_), Some(item)) => Ok(item),
+        (Some(_), Some(item)) if plays(&item) => Ok(item),
+        (Some(_), Some(_)) => Err("it is nothing this app plays".into()),
         (Some(status), None) => Err(format!("the server answered {status} for the item")),
         (None, _) => Err("the server did not answer".into()),
     }

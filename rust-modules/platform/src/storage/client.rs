@@ -77,7 +77,8 @@ pub fn flavor() -> Result<Flavor, ClientError> {
     Flavor::from_app_id(nj_base::paths::app_id()).ok_or(ClientError::Invalid)
 }
 
-fn service_name() -> String {
+/// The storage helper's name on the bus.
+pub fn service_name() -> String {
     format!("{}.storage", nj_base::paths::app_id())
 }
 

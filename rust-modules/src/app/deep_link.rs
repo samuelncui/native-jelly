@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 /// How long a link waits for Home before it is dropped.
-const WAIT_MS: u32 = 45_000;
+const WAIT_MS: u32 = crate::stores::remote_control::closed::TITLE_WAIT.as_millis() as u32;
 /// A launch parameter longer than this is not one of ours.
 const MAX_PARAMS: usize = 2048;
 
