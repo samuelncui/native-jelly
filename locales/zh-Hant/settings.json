@@ -289,6 +289,8 @@
   "settings.compression.detail": "伺服器傳回的清單和詳細資訊更小。影片和圖片不受影響。",
   "settings.remote_control.title": "允許其他裝置控制",
   "settings.remote_control.detail": "用手機或電腦上的 Jellyfin 遙控播放。",
+  "settings.remote_control_closed.title": "沒開啟 Native Jelly 時也可以",
+  "settings.remote_control_closed.detail": "電視一直在裝置清單裡，手機上選片會自動開啟 Native Jelly。",
   "settings.playback.player_title": "播放時標題",
   "settings.playback.player_title.copy": "在左上角顯示影片或影集的標誌代替文字標題。沒有標誌時仍顯示文字。",
   "settings.playback.player_title.text": "文字",

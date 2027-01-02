@@ -28,6 +28,7 @@ static PORT: nj_platform::tv::Port = nj_platform::tv::Port {
     go_home: nj_platform::webos::go_home,
     poll_home: nj_platform::webos::poll_home,
     launch_app: nj_platform::webos::launch_app,
+    start_service: nj_platform::webos::start_service,
     deliver_toast: nj_platform::webos::toast::deliver,
     bind_window: nj_platform::webos::bind_window,
     grab_surface: crate::system::sys_grab_wayland,

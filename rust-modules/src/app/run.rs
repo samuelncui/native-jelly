@@ -5391,6 +5391,34 @@ mod lifecycle_regression_tests {
         assert_eq!(wanted(&rig.app), None);
     }
 
+    /// The program for the closed app is to stay while both switches are on and somebody is signed in,
+    /// on the screen and off it: it is what takes over then.
+    #[test]
+    fn the_program_for_the_closed_app_stays_with_both_switches_and_somebody_signed_in() {
+        use super::super::remote_control::stays_closed;
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED the_program_for_the_closed_app_stays_with_both_switches_and_somebody_signed_in: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _session = crate::catalog::session::TempSession::new("remote-control-closed");
+        let allow = |remote_control, remote_control_closed| crate::catalog::session::save(&crate::catalog::session::Session {
+            client_id: "c".into(), remote_control, remote_control_closed, ..Default::default()
+        });
+        allow(true, true);
+        assert!(!stays_closed(&rig.app), "nobody is signed in");
+        crate::jf::store::remember(crate::jf::store::Stored { server: "http://192.0.2.1:8096".into(), token: "synthetic".into(), user_id: "a".repeat(32), ..Default::default() });
+        assert!(stays_closed(&rig.app));
+        super::super::bridge::background(&mut rig.app.pages);
+        assert!(stays_closed(&rig.app));
+        for (first, second) in [(true, false), (false, true)] {
+            allow(first, second);
+            assert!(!stays_closed(&rig.app), "{first} {second}");
+        }
+        crate::jf::store::forget_everything();
+    }
+
     /// The question waits for its answer while the app is in the background, instead of ending a
     /// playback whose foreground load is still owed.
     #[test]

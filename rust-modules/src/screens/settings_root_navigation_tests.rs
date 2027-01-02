@@ -718,9 +718,42 @@ fn the_remote_control_switch_saves_on_and_off() {
     }
 }
 
+/// The switch for the closed app is there under its parent, where the television has said that it can do
+/// something, and wherever it is on already, so that it can be turned off.
+#[test]
+fn the_switch_for_the_closed_app_is_shown_only_where_it_can_work() {
+    let _g = nj_base::testlock::serial();
+    for (remote_control, closed_possible, remote_control_closed, shown) in [
+        (true, true, false, true), (true, false, true, true), (true, false, false, false), (false, true, true, false),
+    ] {
+        let inputs = RootInputs { remote_control, closed_possible, remote_control_closed, ..inputs_for(true) };
+        let mut form = FormTable::<RootId, Action, SettingsPage>::new(super::super::registry::BAND);
+        form.set(root_form(&inputs), None);
+        let at = form.index_of(&RootId::RemoteControlClosed);
+        assert_eq!(at, shown.then(|| form.index_of(&RootId::RemoteControl).unwrap() + 1));
+    }
+
+    let _sess = multi_user_session("root-remote-control-closed");
+    crate::stores::remote_control::door::set_possible_for_test(true);
+    crate::catalog::session::save(&crate::catalog::session::Session { remote_control: true, ..(*crate::catalog::session::peek()).clone() });
+    let mut root = RootPage::new(EntryId(0), cx(None).views);
+    for want in [true, false] {
+        let mut out = Vec::new();
+        let mut present = Present::new();
+        let mut fx = Effects::new(&mut out, MachineId::Session, &mut present);
+        root.activate(root_key(RootId::RemoteControlClosed), cx(None).views, &mut fx);
+        assert_eq!(root.state.remote_control_closed, want, "shown at once");
+        nj_base::storage_worker::drain_for_test();
+        assert_eq!(crate::catalog::session::peek().remote_control_closed, want, "and saved");
+        root.pending_remote_closed = None;
+        root.rebuild(cx(None).views);
+    }
+    crate::stores::remote_control::door::set_possible_for_test(false);
+}
+
 fn inputs_for(signed_in: bool) -> RootInputs {
     RootInputs {
-        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true, cinema_mode: false, compress_library: false, remote_control: false, show_clock: false, hold_acceleration: true,
+        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true, cinema_mode: false, compress_library: false, remote_control: false, remote_control_closed: false, closed_possible: false, show_clock: false, hold_acceleration: true,
         language: nj_platform::i18n::Preference::System, plaintext: Vec::new(),
     }
 }

@@ -18,10 +18,18 @@ pub(super) fn wanted(app: &App) -> Option<Target> {
     Target::current()
 }
 
+/// Is the program that holds the connection while the app is closed to stay (`stores::remote_control::closed`)?
+pub(super) fn stays_closed(app: &App) -> bool {
+    let session = crate::catalog::session::peek();
+    app.boot_initial.is_none() && session.remote_control && session.remote_control_closed && crate::jf::store::current().is_some()
+}
+
 /// One frame.
 pub(super) fn step(app: &mut App, now: u32) -> Vec<PlayerReq> {
     let wanted = wanted(app);
-    app.remote_control.tick(now, wanted).into_iter().filter_map(|command| carry_out(app, command, now)).collect()
+    let stays_closed = stays_closed(app);
+    let on_screen = !app.pages.nav.suspended;
+    app.remote_control.tick(now, wanted, stays_closed, on_screen).into_iter().filter_map(|command| carry_out(app, command, now)).collect()
 }
 
 pub(super) fn carry_out(app: &mut App, command: Command, now: u32) -> Option<PlayerReq> {

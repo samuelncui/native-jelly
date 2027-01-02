@@ -479,6 +479,14 @@ pub fn activate_storage_helper(_service: &str) -> crate::storage::wire::failure:
     Detail::new(Stage::Unsupported, None)
 }
 
+/// Hosts and the simulator have no services of the package either.
+#[cfg(any(feature = "hostsim", test, feature = "test-support"))]
+pub fn start_service(_name: &str) -> bool {
+    false
+}
+#[cfg(all(not(feature = "hostsim"), not(any(test, feature = "test-support"))))]
+pub use service::start as start_service;
+
 /// What the platform's settings service says about the locale; `i18n` owns the parse and the log
 /// lines. The same 600 ms bus budget as a root press, and for the same reason: the caller is the
 /// main thread at boot.

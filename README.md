@@ -29,7 +29,9 @@ interface and architecture are his work; see [credits](docs/credits.md).
 - Start a title, pause, skip and change tracks from another Jellyfin app, such as the web client on a
   phone. Turn it on under **Settings → Allow control from other devices**, and pick the TV in the
   other app's list of devices. The switch is off by default, and the TV is listed only while Native
-  Jelly is on screen.
+  Jelly is on screen. **Also while Native Jelly is closed**, under it and off by default too, keeps the
+  TV in the list for as long as it is on, and choosing a title there opens the app. It is shown on TVs
+  that allow it.
 - Dolby Vision, HDR10, audio and subtitle track choice, styled subtitles, scrub previews, Up Next
 - Search your server's subtitle providers from **Audio & Subtitles** on a title or **Subtitles**
   during playback. Search starts in your Jellyfin subtitle language, or English if you haven't set

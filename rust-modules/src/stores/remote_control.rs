@@ -27,6 +27,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 #[cfg_attr(any(feature = "hostsim", test, not(target_arch = "arm")), allow(dead_code))] // Its `main` is the television's alone.
 pub(crate) mod closed;
+pub(crate) mod door;
 
 const FIRST_PAUSE_MS: u32 = 2_000;
 /// The longest pause. A connection that lived this long starts over at the first one.
@@ -144,6 +145,8 @@ enum News {
 /// One connection, held by a worker of its own. Dropping it closes the connection.
 struct Link {
     target: Target,
+    /// The server lists the television.
+    up: bool,
     news: Receiver<News>,
     _open: UnixStream,
 }
@@ -152,7 +155,7 @@ impl Link {
     fn open(target: Target) -> Option<Self> {
         let (open, stop) = UnixStream::pair().ok()?;
         let (tx, news) = std::sync::mpsc::channel();
-        nj_base::task::spawn_small("remote control", move || hold(target, &stop, &tx)).then_some(Self { target, news, _open: open })
+        nj_base::task::spawn_small("remote control", move || hold(target, &stop, &tx)).then_some(Self { target, up: false, news, _open: open })
     }
 }
 
@@ -194,6 +197,7 @@ fn chosen(target: Target, play: &Play) -> Result<Chosen, String> {
 pub(crate) struct RemoteControl {
     machine: Machine,
     link: Option<Link>,
+    door: door::Door,
     told: Told,
     /// The title being looked up, for the sign-in it was chosen under.
     look_up: Option<(Target, Receiver<Result<Chosen, String>>)>,
@@ -245,7 +249,17 @@ impl RemoteControl {
     }
 
     /// One frame, on the main thread. Never blocks. Returns what other clients asked for.
-    pub(crate) fn tick(&mut self, now: u32, wanted: Option<Target>) -> Vec<Command> {
+    /// `stays_closed`: the program that holds the connection while the app is closed is to stay.
+    pub(crate) fn tick(&mut self, now: u32, wanted: Option<Target>, stays_closed: bool, on_screen: bool) -> Vec<Command> {
+        let mut commands = Vec::new();
+        for line in self.door.tick(stays_closed, on_screen, &mut self.link) {
+            let closed::Line::Title { user, play } = line else { continue };
+            if crate::jf::store::current().is_some_and(|current| crate::jf::ids::normalize(&current.user_id) == user) {
+                commands.push(Command::Play(play));
+            } else {
+                log("remote control: a title for another user is dropped");
+            }
+        }
         if wanted.is_none() {
             self.told = Told::default();
         }
@@ -262,10 +276,10 @@ impl RemoteControl {
                 }
             }
         }
-        let mut commands = Vec::new();
-        while let Some(link) = &self.link {
+        while let Some(link) = &mut self.link {
             let why = match link.news.try_recv() {
                 Ok(News::Connected) => {
+                    link.up = true;
                     self.told.connected();
                     continue;
                 }
@@ -502,13 +516,13 @@ mod tests {
         let mut await_command = |control: &mut RemoteControl| loop {
             clock += 100;
             assert!(clock < 2_000_000, "no command came within 20 s");
-            if let Some(command) = control.tick(clock, wanted).pop() { return command; }
+            if let Some(command) = control.tick(clock, wanted, false, true).pop() { return command; }
             std::thread::sleep(Duration::from_millis(1));
         };
         assert_eq!(await_command(&mut control), Command::Pause);
         assert_eq!(await_command(&mut control), Command::Stop);
         assert!(control.link.is_some());
-        assert!(control.tick(0, None).is_empty() && control.link.is_none());
+        assert!(control.tick(0, None, false, true).is_empty() && control.link.is_none());
         server.join().unwrap();
 
         // the same address with another token is another sign-in

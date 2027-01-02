@@ -79,6 +79,14 @@
     "value": "Use Jellyfin on a phone or computer as a remote.",
     "description": "Settings root, System section: the line under the Allow control from other devices switch"
   },
+  "settings.remote_control_closed.title": {
+    "value": "Also while Native Jelly is closed",
+    "description": "Settings root, System section, right under Allow control from other devices and only while that is on: control from other devices also while the app is not open"
+  },
+  "settings.remote_control_closed.detail": {
+    "value": "The TV stays in the list. A title chosen there opens the app.",
+    "description": "Settings root, System section: the line under the Also while Native Jelly is closed switch. The list is the one of devices on the phone or computer"
+  },
   "settings.trailers.title": {
     "value": "Play trailers automatically",
     "description": "Settings, account, onboarding or privacy UI: settings.trailers.title"

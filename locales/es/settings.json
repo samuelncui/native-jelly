@@ -19,6 +19,8 @@
   "settings.compression.detail": "Listas más ligeras. Vídeo e imágenes sin cambios.",
   "settings.remote_control.title": "Control desde otros dispositivos",
   "settings.remote_control.detail": "Usa Jellyfin en el móvil o el PC como mando.",
+  "settings.remote_control_closed.title": "También con Native Jelly cerrado",
+  "settings.remote_control_closed.detail": "El televisor sigue en la lista. Elegir allí abre la app.",
   "settings.trailers.title": "Tráileres automáticos",
   "settings.trailers.detail": "Reproduce el tráiler con sonido tras un momento.",
   "settings.hold_acceleration.title": "Aceleración al mantener",

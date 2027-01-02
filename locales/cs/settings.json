@@ -313,6 +313,8 @@
   "settings.compression.detail": "Menší seznamy a detaily. Video a obrázky beze změny.",
   "settings.remote_control.title": "Ovládání z jiných zařízení",
   "settings.remote_control.detail": "Jellyfin v telefonu nebo počítači jako ovladač.",
+  "settings.remote_control_closed.title": "I když je aplikace Native Jelly zavřená",
+  "settings.remote_control_closed.detail": "Televize zůstane v seznamu a výběr tam otevře aplikaci.",
   "settings.hold_acceleration.title": "Zrychlený posun",
   "settings.hold_acceleration.detail": "Při držení šipky se posun postupně zrychluje."
 }
