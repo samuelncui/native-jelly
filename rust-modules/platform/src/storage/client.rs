@@ -616,6 +616,18 @@ fn read_descriptor(path: &Path) -> Result<Descriptor, ClientError> {
     serde_json::from_slice(&bytes).map_err(|_| failed(Stage::DescriptorInvalid, None, ClientError::Protocol))
 }
 
+/// Does the other end of `stream` run as this program's own user?
+pub fn same_user(stream: &UnixStream) -> bool {
+    #[cfg(target_os = "linux")]
+    return authenticate(stream).is_ok();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let (mut user, mut group) = (0, 0);
+        // SAFETY: both are plain numbers the call fills.
+        unsafe { libc::getpeereid(stream.as_raw_fd(), &mut user, &mut group) == 0 && user == libc::getuid() }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn authenticate(stream: &UnixStream) -> Result<(), ClientError> {
     let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
