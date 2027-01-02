@@ -71,7 +71,8 @@ pub(crate) enum Settings {
 /// What a connection reports.
 pub(crate) enum Held {
     Connected,
-    Title(Play),
+    /// A title, for the user of that connection (normalized).
+    Title { user: String, play: Play },
     /// It is over, and why. `refused`: the server does not take this sign-in any more.
     Ended { why: String, refused: bool },
 }
@@ -119,7 +120,7 @@ pub(crate) trait Surroundings {
         let held = crate::jf::remote_control::serve(&client, stop, || say(Held::Connected), |command| {
             let Command::Play(play) = command else { return };
             match crate::jf::remote_control::item(&client, &play) {
-                Ok(_) => say(Held::Title(play)),
+                Ok(_) => say(Held::Title { user: crate::jf::ids::normalize(&user.user_id), play }),
                 Err(why) => log(&format!("remote control: Play refused: {why}")),
             }
         });
@@ -260,11 +261,11 @@ impl<S: Surroundings + 'static> Program<S> {
                     self.told.connected();
                     self.leaving = None;
                 }
-                Held::Title(play) => self.title(play),
+                Held::Title { user, play } => self.title(user, play),
                 Held::Ended { why, refused } => return self.ended(why, refused),
             },
             // A title that came while the connection was being closed is still meant.
-            News::Held(_, Held::Title(play)) => self.title(play),
+            News::Held(_, Held::Title { user, play }) => self.title(user, play),
             News::Held(..) => {}
         }
         true
@@ -285,9 +286,11 @@ impl<S: Surroundings + 'static> Program<S> {
         true
     }
 
-    fn title(&mut self, play: Play) {
-        let Settings::On(sign_in) = &self.settings else { return };
-        let user = crate::jf::ids::normalize(&sign_in.user.user_id);
+    fn title(&mut self, user: String, play: Play) {
+        // Somebody else may have been picked while the server was asked for it.
+        if !matches!(&self.settings, Settings::On(sign_in) if crate::jf::ids::normalize(&sign_in.user.user_id) == user) {
+            return;
+        }
         self.title = Some((Line::Title { user, play }, self.now));
         if self.app.is_some() {
             self.hand_over();
@@ -439,6 +442,10 @@ mod tests {
         Play { item: item.into(), start_ns: 5, audio: Some(3), subtitle: Some(0), ..Default::default() }
     }
 
+    fn chosen(user: &str, item: &str) -> Held {
+        Held::Title { user: user.into(), play: play(item) }
+    }
+
     fn title(item: &str) -> Line {
         Line::Title { user: "ab12".into(), play: play(item) }
     }
@@ -540,18 +547,20 @@ mod tests {
     fn a_title_opens_the_app_and_is_handed_over_once() {
         let (mut program, tv) = program(true, on);
         program.begin(0);
-        assert!(program.held(Held::Title(play("a1"))) && program.held(Held::Title(play("a2"))));
+        assert!(program.held(chosen("ab12", "a1")) && program.held(chosen("ab12", "a2")));
         assert_eq!(*tv.did.borrow(), ["starts", "opens the app", "opens the app"]);
         let last = program.links;
         let mut app = program.app();
         assert_eq!(lines(&mut app), [Line::Possible(true), title("a2")], "the last one counts");
-        assert!(program.on(News::Held(last, Held::Title(play("a3"))), 0));
+        assert!(program.on(News::Held(last, chosen("ab12", "a3")), 0));
         assert_eq!(lines(&mut app), [title("a3")], "one that came while both were connected");
+        assert!(program.on(News::Held(last, chosen("cd34", "a4")), 0));
+        assert_eq!(lines(&mut app), [], "one for the user who was signed in before");
         assert_eq!(tv.did.borrow().len(), 3, "the app is open");
         assert!(program.app_gone());
         assert_eq!(lines(&mut program.app()), [Line::Possible(true)]);
 
-        assert!(program.app_gone() && program.held(Held::Title(play("a4"))));
+        assert!(program.app_gone() && program.held(chosen("ab12", "a4")));
         program.now += TITLE_WAIT.as_millis() as u32;
         assert_eq!(lines(&mut program.app()), [Line::Possible(true)], "nobody waits for it any more");
     }
