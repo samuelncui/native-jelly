@@ -5335,6 +5335,23 @@ mod lifecycle_regression_tests {
         crate::jf::store::forget_everything();
     }
 
+    /// A launcher's link can wait for Home for a while. A title chosen on another client after it does not
+    /// wait behind it.
+    #[test]
+    fn a_title_from_another_client_goes_before_a_link_that_still_waits() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = signed_in_rig() else {
+            eprintln!("SKIPPED a_title_from_another_client_goes_before_a_link_that_still_waits: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        super::super::deep_link::nj_launch_params(c"{\"itemId\":\"0123456789abcdef0123456789abcdef\"}".as_ptr());
+        rig.app.deep_link = super::super::deep_link::take_launch();
+        assert!(rig.app.deep_link.is_some());
+        remote(&mut rig.app, play_command(LIFECYCLE_REPLACEMENT), 16);
+        assert!(rig.app.deep_link.is_none() && rig.app.remote_control.is_looking_up());
+    }
+
     /// Nothing starts on a page that comes before anybody sat down to watch: not when the command
     /// arrives there, and not when such a page came up while the title was looked up.
     #[test]

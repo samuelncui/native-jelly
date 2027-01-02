@@ -39,10 +39,10 @@ pub(super) fn carry_out(app: &mut App, command: Command, now: u32) -> Option<Pla
             return None;
         }
         // Whoever chose a title for the signed-in user has said who is watching: the user is picked as
-        // a launcher's link picks one, and the title starts from their Home.
-        if matches!(app.route(), AppArg::Profiles) {
-            app.deep_link = crate::jf::store::current().map(|user| super::deep_link::Pending::for_user(&user.user_id));
-        }
+        // a launcher's link picks one, and the title starts from their Home. A launcher's own link that
+        // still waits gives way to this later choice.
+        app.deep_link = matches!(app.route(), AppArg::Profiles).then(crate::jf::store::current).flatten()
+            .map(|user| super::deep_link::Pending::for_user(&user.user_id));
         app.remote_control.look_up(play);
         return None;
     }

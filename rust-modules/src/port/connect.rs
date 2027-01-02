@@ -27,6 +27,7 @@ impl closed::Surroundings for &'static Service {
 fn run() -> Result<(), String> {
     // The name comes first: whoever holds it is the only one to touch the socket.
     let service: &'static Service = Box::leak(Box::new(Service::register(nj_base::paths::connect_service())?));
+    nj_net::net::set_user_agent(crate::catalog::identity::user_agent());
     let _ = nj_net::net::global_init();
     let door = closed::listen(&nj_base::paths::connect_socket()).map_err(|e| format!("socket: {e}"))?;
     let started = std::time::Instant::now();
