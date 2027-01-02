@@ -5294,6 +5294,47 @@ mod lifecycle_regression_tests {
         assert_eq!(crate::route::requested_rk(&rig.app.player.session), "3");
     }
 
+    /// On the page that asks who is watching, the title another client chose is the answer: the user it
+    /// was chosen for is picked, and it starts from their Home. A first-run question that comes up
+    /// meanwhile still has to be answered by somebody at the television, and then nothing starts.
+    #[test]
+    fn a_title_at_whos_watching_picks_the_connections_user_and_plays() {
+        use super::super::bridge;
+        use crate::telemetry::consent::{self, Consent};
+        let _serial = nj_base::testlock::serial();
+        let before = consent::current();
+        consent::install(Consent { asked_version: consent::POLICY_VERSION, ..Default::default() });
+        for question in [false, true] {
+            let Some(mut rig) = signed_in_rig() else {
+                eprintln!("SKIPPED a_title_at_whos_watching_picks_the_connections_user_and_plays: \
+                    lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let _session = crate::catalog::session::TempSession::new("remote-play-picks");
+            crate::catalog::session::save(&crate::catalog::session::Session { client_id: "c".into(), remote_control: true, ..Default::default() });
+            let server = crate::catalog::client_opt().unwrap().origin().server_url();
+            for user_id in ["b".repeat(32), "a".repeat(32)] {
+                crate::jf::store::remember(crate::jf::store::Stored { server: server.clone(), token: "synthetic".into(), user_id, ..Default::default() });
+            }
+            let mut t = product_transition(&mut rig.app);
+            bridge::nav_root(&mut rig.app.pages, AppArg::Profiles);
+            settle(&mut rig.app, &mut t);
+            assert!(rig.app.route().same_instance(&AppArg::Profiles));
+
+            remote(&mut rig.app, play_command(LIFECYCLE_REPLACEMENT), t);
+            assert!(rig.app.remote_control.is_looking_up());
+            if question { bridge::open_first_run_consent_at(&mut rig.app.pages, 0); }
+            poll_until("the title neither started nor was refused", || {
+                step(&mut rig.app, &mut t, vec![]);
+                !rig.app.remote_control.is_looking_up()
+            });
+            assert_eq!(crate::route::requested_rk(&rig.app.player.session), if question { "" } else { "3" });
+            assert_eq!(crate::jf::store::current().map(|user| user.user_id), Some("a".repeat(32)));
+        }
+        consent::install(before.unwrap_or_default());
+        crate::jf::store::forget_everything();
+    }
+
     /// Nothing starts on a page that comes before anybody sat down to watch: not when the command
     /// arrives there, and not when such a page came up while the title was looked up.
     #[test]
@@ -5307,7 +5348,7 @@ mod lifecycle_regression_tests {
         };
         remote(&mut rig.app, play_command(LIFECYCLE_REPLACEMENT), 16);
         assert!(rig.app.remote_control.is_looking_up(), "Home is no such page");
-        for page in [AppArg::Profiles, AppArg::Login, AppArg::Onboard] {
+        for page in [AppArg::Login, AppArg::Onboard] {
             bridge::nav_root(&mut rig.app.pages, page.clone());
             frame(&mut rig.app, 32);
             assert!(rig.app.route().same_instance(&page));

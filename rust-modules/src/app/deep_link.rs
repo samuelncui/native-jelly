@@ -54,6 +54,18 @@ pub(crate) struct Pending {
     picked: bool,
 }
 
+impl Pending {
+    fn new(link: DeepLink) -> Self {
+        Self { link, deadline: None, seated: false, picked: false }
+    }
+
+    /// Be this kept user, as a link that names nobody's item: for a title that another Jellyfin client
+    /// chose for them while nobody is picked yet (`app::remote_control`, which plays it from their Home).
+    pub(crate) fn for_user(user_id: &str) -> Self {
+        Self::new(DeepLink { item: None, user: Some(crate::jf::ids::normalize(user_id)), server: None })
+    }
+}
+
 static LAUNCH: Mutex<Option<DeepLink>> = Mutex::new(None);
 /// SAM relaunched the running app; the loop raises the window and arms any link in [`LAUNCH`].
 static RELAUNCHED: AtomicBool = AtomicBool::new(false);
@@ -158,8 +170,7 @@ pub(crate) fn take_relaunch() -> bool {
 
 /// The link this process was launched with, once (the boot arms it into `App`).
 pub(crate) fn take_launch() -> Option<Pending> {
-    let link = LAUNCH.lock().ok()?.take()?;
-    Some(Pending { link, deadline: None, seated: false, picked: false })
+    LAUNCH.lock().ok()?.take().map(Pending::new)
 }
 
 /// What one frame should do about an armed link.

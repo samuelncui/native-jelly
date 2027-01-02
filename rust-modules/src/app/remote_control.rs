@@ -26,10 +26,16 @@ pub(super) fn step(app: &mut App, now: u32) -> Vec<PlayerReq> {
 
 pub(super) fn carry_out(app: &mut App, command: Command, now: u32) -> Option<PlayerReq> {
     if let Command::Play(play) = command {
-        match refusal(app) {
-            Some(why) => log(&format!("remote control: Play refused: {why}")),
-            None => app.remote_control.look_up(play),
+        if let Some(why) = refusal(app) {
+            log(&format!("remote control: Play refused: {why}"));
+            return None;
         }
+        // Whoever chose a title for the signed-in user has said who is watching: the user is picked as
+        // a launcher's link picks one, and the title starts from their Home.
+        if matches!(app.route(), AppArg::Profiles) {
+            app.deep_link = crate::jf::store::current().map(|user| super::deep_link::Pending::for_user(&user.user_id));
+        }
+        app.remote_control.look_up(play);
         return None;
     }
     if command == Command::Stop {
@@ -51,26 +57,30 @@ pub(super) fn carry_out(app: &mut App, command: Command, now: u32) -> Option<Pla
     request
 }
 
-/// Why nothing may be started on the page in front of the viewer. The sign-in whose commands arrive
-/// here is not yet, or no longer, somebody sitting down to watch: it has to be chosen, or answered
-/// for, on the television first.
+/// Why nothing may be started on the page in front of the viewer: it asks something that only
+/// somebody at the television can answer.
 fn refusal(app: &App) -> Option<&'static str> {
     match app.route() {
         AppArg::Login => Some("the sign-in page is up"),
-        AppArg::Profiles => Some("the page that asks who is watching is up"),
         AppArg::Onboard => Some("the first-run pages are up"),
         _ => super::bridge::consent_up(&app.pages).then_some("the first-run pages are up"),
     }
 }
 
 /// Play the title that was chosen, once the server has said what it is. A page change under way
-/// ends first, because the player goes over the page the viewer arrives at.
+/// ends first, because the player goes over the page the viewer arrives at, and so does a link, which
+/// is still on its way to one.
 pub(super) fn play_looked_up(app: &mut App, now: u32) {
     if super::bridge::page_changes(&app.pages) {
         return;
     }
+    let refused = match refusal(app) {
+        None if app.deep_link.is_some() => return,
+        None if matches!(app.route(), AppArg::Profiles) => Some("nobody was picked"),
+        why => why,
+    };
     let Some(answer) = app.remote_control.looked_up() else { return };
-    let chosen = match refusal(app) {
+    let chosen = match refused {
         Some(why) => Err(why.to_owned()),
         None => answer,
     };
