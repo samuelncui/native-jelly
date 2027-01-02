@@ -198,7 +198,7 @@
   "settings.playback.force_question": "强制直接播放？",
   "settings.audio.saving": "正在保存到你的账户…",
   "settings.audio.loading": "正在加载你的账户偏好…",
-  "settings.playback.saving": "正在保存播放偏好…",
+  "settings.playback.saving": "正在保存…",
   "settings.audio.manual": "关（手动选择）",
   "settings.audio.foreign": "音频语言与字幕语言不同时",
   "settings.audio.foreign.short": "音频非字幕语言时",

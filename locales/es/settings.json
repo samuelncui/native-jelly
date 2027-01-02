@@ -229,7 +229,7 @@
   "settings.playback.force_question": "¿Forzar la reproducción directa?",
   "settings.audio.saving": "Guardando en tu cuenta…",
   "settings.audio.loading": "Cargando las preferencias de tu cuenta…",
-  "settings.playback.saving": "Guardando la preferencia de reproducción…",
+  "settings.playback.saving": "Guardando…",
   "settings.audio.manual": "Desactivados (selección manual)",
   "settings.audio.foreign": "Si el audio no está en el idioma de subtítulos",
   "settings.audio.foreign.short": "Audio fuera del idioma de subtítulos",

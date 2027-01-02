@@ -39,11 +39,17 @@ pub(crate) fn set_possible_for_test(possible: bool) {
     POSSIBLE.store(possible, Ordering::Relaxed);
 }
 
+/// How often Settings has asked (test probe).
+#[cfg(test)]
+pub(crate) static QUESTIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// Ask the program, unless it has said yes in this run of the app or is being asked. A no is not the
 /// last word: for about a minute after power-on the part of the television that is asked is not there,
 /// and the bus refuses in its place. The program takes the wish to be started back at once until
 /// Always is chosen, so the question leaves nothing in the television.
 pub(crate) fn ask_whether_possible() {
+    #[cfg(test)]
+    QUESTIONS.fetch_add(1, Ordering::Relaxed);
     ask(reach);
 }
 

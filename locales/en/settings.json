@@ -907,7 +907,7 @@
     "description": "Settings, consent or sign-in UI: settings.audio.loading"
   },
   "settings.playback.saving": {
-    "value": "Saving playback preference…",
+    "value": "Saving…",
     "description": "Settings, consent or sign-in UI: settings.playback.saving"
   },
   "settings.audio.manual": {

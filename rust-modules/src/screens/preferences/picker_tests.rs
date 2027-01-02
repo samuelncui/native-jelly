@@ -398,6 +398,24 @@ fn an_idle_language_picker_builds_its_options_only_when_the_checked_value_moves(
     crate::route::restore_subtitle_position(position);
 }
 
+/// Opening the page asks the television, also with Off, because Always may be wanted here. Where Always is
+/// chosen there is nothing to ask.
+#[test]
+fn opening_remote_control_asks_the_television_unless_always_is_chosen() {
+    use crate::catalog::session::{peek, save, Session};
+    use crate::stores::remote_control::door::QUESTIONS;
+    let _serial = nj_base::testlock::serial();
+    let _session = crate::catalog::session::TempSession::new("picker-remote-control-asks");
+    for mode in RemoteControlMode::LADDER {
+        save(&Session { remote_control: mode, ..(*peek()).clone() });
+        let mut page = PickerPage::new(EntryId(0), PickerKind::RemoteControl);
+        let before = QUESTIONS.load(std::sync::atomic::Ordering::Relaxed);
+        drive(&mut page, ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::ContainerGroup(GroupId(0)) }), 0);
+        let asked = QUESTIONS.load(std::sync::atomic::Ordering::Relaxed) - before;
+        assert_eq!(asked, u32::from(mode != RemoteControlMode::Always), "{mode:?}");
+    }
+}
+
 /// The television's answer arrives while the page is up. The choice comes in below the others, so the
 /// cursor stays, also in the place the engine knows it by. Once chosen, it is there without an answer.
 #[test]
