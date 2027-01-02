@@ -311,10 +311,13 @@
   "settings.clock.detail": "Čas v pravém horním rohu obrazovky.",
   "settings.compression.title": "Komprimovat data knihovny",
   "settings.compression.detail": "Menší seznamy a detaily. Video a obrázky beze změny.",
-  "settings.remote_control.title": "Ovládání z jiných zařízení",
-  "settings.remote_control.detail": "Jellyfin v telefonu nebo počítači jako ovladač.",
-  "settings.remote_control_closed.title": "I když je aplikace Native Jelly zavřená",
-  "settings.remote_control_closed.detail": "Televize zůstane v seznamu a výběr tam otevře aplikaci.",
+  "settings.remote_control.title": "Vzdálené ovládání",
+  "settings.remote_control.detail": "Výběr titulů a ovládání přehrávání z telefonu.",
+  "settings.remote_control.copy": "V Jellyfinu na telefonu klepněte na ikonu odesílání a vyberte tuto televizi.",
+  "settings.remote_control.while_open": "Když je aplikace otevřená",
+  "settings.remote_control.while_open_short": "Když je otevřená",
+  "settings.remote_control.always": "Vždy",
+  "settings.remote_control.always.detail": "Native Jelly není třeba předem otevírat. Titul začne hned.",
   "settings.hold_acceleration.title": "Zrychlený posun",
   "settings.hold_acceleration.detail": "Při držení šipky se posun postupně zrychluje."
 }

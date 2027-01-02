@@ -3,9 +3,9 @@
 //! connected to the server itself.
 //!
 //! The program reads the stored settings whenever the connection begins or ends, so that is all the
-//! app has to say. When a switch is turned off or the user signs out, it says so from the storage
-//! worker, behind the write that the program is to read. When it leaves the screen, it makes sure that
-//! there is a program to take over.
+//! app has to say. When the program is no longer to stay, by the setting or because the user signs out,
+//! it says so from the storage worker, behind the write that the program is to read. When it leaves the
+//! screen, it makes sure that there is a program to take over.
 use super::closed::Line;
 use super::Link;
 use nj_base::eventlog::log;
@@ -29,7 +29,7 @@ const TAKE_OVER_WAIT: Duration = Duration::from_secs(10);
 /// This television starts the program by itself, as the program has said.
 static POSSIBLE: AtomicBool = AtomicBool::new(false);
 
-/// Can the switch in Settings do anything here? `false` until the program has said so.
+/// Can "Always" in Settings do anything here? `false` until the program has said so.
 pub(crate) fn possible() -> bool {
     POSSIBLE.load(Ordering::Relaxed)
 }
@@ -41,8 +41,8 @@ pub(crate) fn set_possible_for_test(possible: bool) {
 
 /// Ask the program, unless it has said yes in this run of the app or is being asked. A no is not the
 /// last word: for about a minute after power-on the part of the television that is asked is not there,
-/// and the bus refuses in its place. The program takes the wish to be started back at once while the
-/// switch is off, so the question leaves nothing in the television.
+/// and the bus refuses in its place. The program takes the wish to be started back at once until
+/// Always is chosen, so the question leaves nothing in the television.
 pub(crate) fn ask_whether_possible() {
     ask(reach);
 }
@@ -465,7 +465,7 @@ mod tests {
         let film = crate::jf::ids::guid(films["Items"][0]["Id"].as_str().expect("a film on the server")).unwrap();
 
         let _session = session::TempSession::new("live-closed");
-        session::save(&session::Session { client_id: APP.into(), remote_control: true, remote_control_closed: true, ..Default::default() });
+        session::save(&session::Session { client_id: APP.into(), remote_control: session::RemoteControlMode::Always, ..Default::default() });
         let signed_in = auth::sign_in_with_password(&origin, APP, &user, &pass).unwrap();
         seat::register_with(&origin, signed_in.seat());
         store::forget_everything();

@@ -72,20 +72,32 @@
     "description": "Library compression switch in Settings: detail"
   },
   "settings.remote_control.title": {
-    "value": "Allow control from other devices",
-    "description": "Settings root, System section: the switch that lets another Jellyfin client control the playback on this television"
+    "value": "Remote control",
+    "description": "Settings root, System section, row and page title: when Jellyfin on another device can control the playback on this television"
   },
   "settings.remote_control.detail": {
-    "value": "Use Jellyfin on a phone or computer as a remote.",
-    "description": "Settings root, System section: the line under the Allow control from other devices switch"
+    "value": "Choose titles and control playback from your phone.",
+    "description": "Settings root, System section: the line under the Remote control row"
   },
-  "settings.remote_control_closed.title": {
-    "value": "Also while Native Jelly is closed",
-    "description": "Settings root, System section, right under Allow control from other devices and only while that is on: control from other devices also while the app is not open"
+  "settings.remote_control.copy": {
+    "value": "In Jellyfin on your phone, tap the cast icon and select this TV.",
+    "description": "Explanation under the title of the Remote control page, whose options are Off, While the app is open and Always"
   },
-  "settings.remote_control_closed.detail": {
-    "value": "The TV stays in the list. A title chosen there opens the app.",
-    "description": "Settings root, System section: the line under the Also while Native Jelly is closed switch. The list is the one of devices on the phone or computer"
+  "settings.remote_control.while_open": {
+    "value": "While the app is open",
+    "description": "Remote control option: this television can be controlled only while Native Jelly is on screen"
+  },
+  "settings.remote_control.while_open_short": {
+    "value": "App open",
+    "description": "Settings root, System section, Remote control row: the short read-out of the option While the app is open. It stands at the right of the row and has little room"
+  },
+  "settings.remote_control.always": {
+    "value": "Always",
+    "description": "Remote control option and row read-out: this television can be controlled for as long as it is on"
+  },
+  "settings.remote_control.always.detail": {
+    "value": "No need to open Native Jelly first. Titles start right away.",
+    "description": "Remote control page: the line under the option Always. A title chosen on the phone opens the app and plays"
   },
   "settings.trailers.title": {
     "value": "Play trailers automatically",

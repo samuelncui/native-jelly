@@ -5245,7 +5245,7 @@ mod lifecycle_regression_tests {
             return;
         };
         let _session = crate::catalog::session::TempSession::new("remote-play-page");
-        crate::catalog::session::save(&crate::catalog::session::Session { client_id: "c".into(), remote_control: true, ..Default::default() });
+        crate::catalog::session::save(&crate::catalog::session::Session { client_id: "c".into(), remote_control: crate::catalog::session::RemoteControlMode::WhileOpen, ..Default::default() });
         let mut t = product_transition(&mut rig.app);
         settle(&mut rig.app, &mut t);
         remote(&mut rig.app, play_command(LIFECYCLE_REPLACEMENT), t);
@@ -5311,7 +5311,7 @@ mod lifecycle_regression_tests {
                 return;
             };
             let _session = crate::catalog::session::TempSession::new("remote-play-picks");
-            crate::catalog::session::save(&crate::catalog::session::Session { client_id: "c".into(), remote_control: true, ..Default::default() });
+            crate::catalog::session::save(&crate::catalog::session::Session { client_id: "c".into(), remote_control: crate::catalog::session::RemoteControlMode::WhileOpen, ..Default::default() });
             let server = crate::catalog::client_opt().unwrap().origin().server_url();
             for user_id in ["b".repeat(32), "a".repeat(32)] {
                 crate::jf::store::remember(crate::jf::store::Stored { server: server.clone(), token: "synthetic".into(), user_id, ..Default::default() });
@@ -5383,7 +5383,7 @@ mod lifecycle_regression_tests {
         assert!(!rig.app.remote_control.is_looking_up());
     }
 
-    /// The connection is wanted only while the switch is on and the app is on screen.
+    /// The app's connection is wanted with either choice but Off, and only while the app is on screen.
     #[test]
     fn remote_control_is_connected_only_while_it_is_allowed_and_on_screen() {
         use super::super::remote_control::wanted;
@@ -5395,43 +5395,45 @@ mod lifecycle_regression_tests {
         };
         let _session = crate::catalog::session::TempSession::new("remote-control");
         crate::catalog::set_current(rig.sid);
-        let allow = |on| crate::catalog::session::save(&crate::catalog::session::Session { client_id: "c".into(), remote_control: on, ..Default::default() });
-        allow(false);
-        assert_eq!(wanted(&rig.app), None, "off is the default");
-        allow(true);
-        assert!(wanted(&rig.app).is_some());
+        use crate::catalog::session::RemoteControlMode::{Always, Off, WhileOpen};
+        let allow = |remote_control| crate::catalog::session::save(&crate::catalog::session::Session { client_id: "c".into(), remote_control, ..Default::default() });
+        allow(Off);
+        assert_eq!(wanted(&rig.app), None);
+        for mode in [Always, WhileOpen] {
+            allow(mode);
+            assert!(wanted(&rig.app).is_some(), "{mode:?}");
+        }
         super::super::bridge::background(&mut rig.app.pages);
         assert_eq!(wanted(&rig.app), None, "in the background");
         super::super::bridge::foreground(&mut rig.app.pages);
         assert!(wanted(&rig.app).is_some());
-        allow(false);
+        allow(Off);
         assert_eq!(wanted(&rig.app), None);
     }
 
-    /// The program for the closed app is to stay while both switches are on and somebody is signed in,
-    /// on the screen and off it: it is what takes over then.
+    /// The program for the closed app is to stay with Always and somebody signed in, on the screen and
+    /// off it: it is what takes over then.
     #[test]
-    fn the_program_for_the_closed_app_stays_with_both_switches_and_somebody_signed_in() {
+    fn the_program_for_the_closed_app_stays_with_always_and_somebody_signed_in() {
         use super::super::remote_control::stays_closed;
         let _serial = nj_base::testlock::serial();
         let Some(mut rig) = Rig::new() else {
-            eprintln!("SKIPPED the_program_for_the_closed_app_stays_with_both_switches_and_somebody_signed_in: \
+            eprintln!("SKIPPED the_program_for_the_closed_app_stays_with_always_and_somebody_signed_in: \
                 lifecycle fixture worker thread could not be spawned");
             return;
         };
         let _session = crate::catalog::session::TempSession::new("remote-control-closed");
-        let allow = |remote_control, remote_control_closed| crate::catalog::session::save(&crate::catalog::session::Session {
-            client_id: "c".into(), remote_control, remote_control_closed, ..Default::default()
-        });
-        allow(true, true);
+        use crate::catalog::session::RemoteControlMode::{Always, Off, WhileOpen};
+        let allow = |remote_control| crate::catalog::session::save(&crate::catalog::session::Session { client_id: "c".into(), remote_control, ..Default::default() });
+        allow(Always);
         assert!(!stays_closed(&rig.app), "nobody is signed in");
         crate::jf::store::remember(crate::jf::store::Stored { server: "http://192.0.2.1:8096".into(), token: "synthetic".into(), user_id: "a".repeat(32), ..Default::default() });
         assert!(stays_closed(&rig.app));
         super::super::bridge::background(&mut rig.app.pages);
         assert!(stays_closed(&rig.app));
-        for (first, second) in [(true, false), (false, true)] {
-            allow(first, second);
-            assert!(!stays_closed(&rig.app), "{first} {second}");
+        for mode in [WhileOpen, Off] {
+            allow(mode);
+            assert!(!stays_closed(&rig.app), "{mode:?}");
         }
         crate::jf::store::forget_everything();
     }

@@ -2,9 +2,9 @@
 //! connection to the signed-in server (`jf::remote_control`), kept while it should be there.
 //!
 //! One rule decides, every frame: what should be connected ([`Target`], which the caller leaves
-//! out while the viewer has the switch off or the app is not on screen) is compared with what is.
-//! Any difference closes the connection, and a target there still is gets a new one. Turning the
-//! switch off, signing out, changing the user or the server, withdrawing the permission to connect
+//! out while the viewer has it off or the app is not on screen) is compared with what is.
+//! Any difference closes the connection, and a target there still is gets a new one. Turning it
+//! off, signing out, changing the user or the server, withdrawing the permission to connect
 //! without encryption and leaving the screen are all that one comparison, and so is coming back.
 //!
 //! A connection that ends by itself, by a clean close too, is opened again after a pause that

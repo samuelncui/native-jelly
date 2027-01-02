@@ -4,6 +4,7 @@
 //! there (`playback::player_requests`). A title to play takes the way of Play on its own page
 //! (`content::play_chosen`), whatever page the viewer is on.
 use super::*;
+use crate::catalog::session::RemoteControlMode;
 use crate::jf::remote_control::Command;
 use crate::screens::registry::PlayerReq;
 use crate::stores::remote_control::Target;
@@ -12,7 +13,7 @@ use crate::stores::remote_control::Target;
 /// screen.
 pub(super) fn wanted(app: &App) -> Option<Target> {
     // A controlled replay's every input is on its tape, and a command is not.
-    if app.boot_initial.is_some() || app.pages.nav.suspended || !crate::catalog::session::peek().remote_control {
+    if app.boot_initial.is_some() || app.pages.nav.suspended || crate::catalog::session::peek().remote_control == RemoteControlMode::Off {
         return None;
     }
     Target::current()
@@ -20,8 +21,7 @@ pub(super) fn wanted(app: &App) -> Option<Target> {
 
 /// Is the program that holds the connection while the app is closed to stay (`stores::remote_control::closed`)?
 pub(super) fn stays_closed(app: &App) -> bool {
-    let session = crate::catalog::session::peek();
-    app.boot_initial.is_none() && session.remote_control && session.remote_control_closed && crate::jf::store::current().is_some()
+    app.boot_initial.is_none() && crate::catalog::session::peek().remote_control == RemoteControlMode::Always && crate::jf::store::current().is_some()
 }
 
 /// One frame.

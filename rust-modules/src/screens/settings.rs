@@ -50,7 +50,8 @@ use crate::ui::table::Row;
 use crate::ui::table_screen::{Header, TableScreen};
 use crate::ui::{theme, Painter, Rect};
 
-use super::family::{form_activate, form_focus, form_right_target, inner_cx, InnerHost, SettingsPage, ALERT_GROUP};
+use super::family::{form_activate, form_focus, form_right_target, inner_cx, InnerHost, PickerKind, SettingsPage, ALERT_GROUP};
+use crate::catalog::session::RemoteControlMode;
 use super::plaintext_question;
 use crate::ui::decision_prompt::{DecisionPrompt, PromptStep};
 use super::registry::{word, AppFx, DirectoryLike};
@@ -963,7 +964,6 @@ enum RootId {
     ShowClock,
     CompressLibrary,
     RemoteControl,
-    RemoteControlClosed,
     RootBack,
     HoldAcceleration,
     /// One server's switch. Its key is [`PLAINTEXT_KEY_BASE`] plus its position in the section
@@ -989,8 +989,7 @@ impl FormId for RootId {
             RootId::CinemaMode => 11,
             RootId::ShowClock => 13,
             RootId::CompressLibrary => 14,
-            RootId::RemoteControl => 15,
-            RootId::RemoteControlClosed => 16,
+            RootId::RemoteControl => 16,
             RootId::Privacy => 7,
             RootId::Legal => 8,
             RootId::About => 9,
@@ -1014,8 +1013,6 @@ enum Action {
     ShowClock,
     HoldAcceleration,
     CompressLibrary,
-    RemoteControl,
-    RemoteControlClosed,
     /// A server's "connect without encryption" switch.
     Plaintext(ServerMachineId),
 }
@@ -1033,8 +1030,6 @@ pub(crate) struct RootPage {
     pending_clock: Option<(bool, nj_base::storage_worker::TypedTicket<bool>)>,
     pending_hold: Option<(bool, nj_base::storage_worker::TypedTicket<bool>)>,
     pending_compress: Option<(bool, nj_base::storage_worker::TypedTicket<bool>)>,
-    pending_remote: Option<(bool, nj_base::storage_worker::TypedTicket<bool>)>,
-    pending_remote_closed: Option<(bool, nj_base::storage_worker::TypedTicket<bool>)>,
     /// The Jellyfin plaintext answers, by row — the `(row id, allowed)` each switch shows
     /// ([`jellyfin_row`]).
     plaintext_rows: Vec<(String, bool)>,
@@ -1043,8 +1038,6 @@ pub(crate) struct RootPage {
     pending_plaintext: Option<(String, bool)>,
     /// `plex::grant::revision` as last read — a grant landing or ending rebuilds the rows.
     grant_seen: u64,
-    /// `remote_control::door::possible` as last read: the answer brings a row.
-    closed_possible: bool,
 }
 
 struct RootState {
@@ -1056,8 +1049,7 @@ struct RootState {
     show_clock: bool,
     hold_acceleration: bool,
     compress_library: bool,
-    remote_control: bool,
-    remote_control_closed: bool,
+    remote_control: RemoteControlMode,
     language: nj_platform::i18n::Preference,
     /// Each unencrypted-connection switch, in row order. Written to the canon only when there is
     /// one, so every other root's digest is unchanged.
@@ -1072,8 +1064,7 @@ impl LogicalState for RootState {
         // Written only when off, its non-default, and named so it cannot hash like the unnamed
         // switch above.
         if !self.compress_library { w.str("compress_library_data=off"); }
-        if self.remote_control { w.str("remote_control=on"); }
-        if self.remote_control_closed { w.str("remote_control_closed=on"); }
+        if self.remote_control != RemoteControlMode::default() { w.str("remote_control").u32(self.remote_control as u32); }
         if !self.plaintext.is_empty() {
             w.u32(self.plaintext.len() as u32);
             for &on in &self.plaintext {
@@ -1089,11 +1080,8 @@ impl LogicalState for RootState {
         if !self.compress_library {
             out.push_str(" compress_library_data=false");
         }
-        if self.remote_control {
-            out.push_str(" remote_control=true");
-        }
-        if self.remote_control_closed {
-            out.push_str(" remote_control_closed=true");
+        if self.remote_control != RemoteControlMode::default() {
+            out.push_str(&format!(" remote_control={:?}", self.remote_control));
         }
         if !self.plaintext.is_empty() {
             out.push_str(&format!(" plaintext={:?}", self.plaintext));
@@ -1139,10 +1127,7 @@ struct RootInputs {
     show_clock: bool,
     hold_acceleration: bool,
     compress_library: bool,
-    remote_control: bool,
-    remote_control_closed: bool,
-    /// The television would start the program that this switch asks for.
-    closed_possible: bool,
+    remote_control: RemoteControlMode,
     language: nj_platform::i18n::Preference,
     /// Unencrypted-connection switches, in row order — empty when signed out or when nobody has
     /// answered the plaintext question.
@@ -1156,9 +1141,9 @@ struct RootInputs {
 fn root_form(inputs: &RootInputs) -> Form<RootId, Action, SettingsPage> {
     let signed_in = inputs.signed_in;
     // Order: Libraries, Playback (player experience only), System (Language, Automatically Sign
-    // In, Trailer autoplay, Cinema Mode, Compress library data, Allow control from other devices,
-    // Also while Native Jelly is closed, Back on Home, Hold acceleration, Show clock), Unencrypted
-    // connections, Privacy, then About alone at the very end.
+    // In, Trailer autoplay, Cinema Mode, Compress library data, Remote control, Back on
+    // Home, Hold acceleration, Show clock), Unencrypted connections, Privacy, then About alone at the
+    // very end.
     //
     // The Libraries section is Libraries and the row is Favorite libraries: the switch governs
     // the whole app — Home's shelves, the top tab strip and the Library's Sources picker.
@@ -1240,20 +1225,12 @@ fn root_form(inputs: &RootInputs) -> Form<RootId, Action, SettingsPage> {
         .item_if(
             signed_in,
             RootId::RemoteControl,
-            RowKind::Toggle,
-            Action::RemoteControl,
+            RowKind::Nav(SettingsPage::Picker(PickerKind::RemoteControl)),
+            Action::Door,
             Row::new(nj_platform::i18n::msg::settings_remote_control_title())
                 .detail(nj_platform::i18n::msg::settings_remote_control_detail())
-                .toggle(inputs.remote_control),
-        )
-        .item_if(
-            signed_in && inputs.remote_control && (inputs.closed_possible || inputs.remote_control_closed),
-            RootId::RemoteControlClosed,
-            RowKind::Toggle,
-            Action::RemoteControlClosed,
-            Row::new(nj_platform::i18n::msg::settings_remote_control_closed_title())
-                .detail(nj_platform::i18n::msg::settings_remote_control_closed_detail())
-                .toggle(inputs.remote_control_closed),
+                .value(super::preferences::remote_control_readout(inputs.remote_control))
+                .chevron(true),
         )
         .item(
             RootId::RootBack,
@@ -1337,19 +1314,17 @@ impl RootPage {
             form: FormTable::new(super::registry::BAND),
             session_watch: Default::default(),
             session_snapshot: Default::default(),
-            pending_auto: None, pending_trailer: None, pending_cinema: None, pending_clock: None, pending_hold: None, pending_compress: None, pending_remote: None, pending_remote_closed: None,
+            pending_auto: None, pending_trailer: None, pending_cinema: None, pending_clock: None, pending_hold: None, pending_compress: None,
             plaintext_rows: Vec::new(),
             pending_plaintext: None,
             grant_seen: crate::catalog::grant::revision(),
-            closed_possible: false,
             state: RootState {
                 sel: RowKey(0),
                 auto_sign_in: false,
                 trailer_autoplay: true, cinema_mode: false, show_clock: false,
                 hold_acceleration: true,
                 compress_library: crate::catalog::session::COMPRESS_LIBRARY_DATA_DEFAULT,
-                remote_control: false,
-                remote_control_closed: false,
+                remote_control: RemoteControlMode::default(),
                 language: nj_platform::i18n::Preference::System,
                 plaintext: Vec::new(),
             },
@@ -1372,13 +1347,11 @@ impl RootPage {
         let show_clock = self.pending_clock.as_ref().map_or_else(|| sess.show_clock, |(value, _)| *value);
         let hold_acceleration = self.pending_hold.as_ref().map_or_else(|| sess.hold_acceleration(), |(value, _)| *value);
         let compress_library = self.pending_compress.as_ref().map_or_else(|| sess.compress_library_data(), |(value, _)| *value);
-        let remote_control = self.pending_remote.as_ref().map_or_else(|| sess.remote_control, |(value, _)| *value);
-        let remote_control_closed = self.pending_remote_closed.as_ref().map_or_else(|| sess.remote_control_closed, |(value, _)| *value);
-        // With the switch on, the program itself has said so to the app.
-        if signed_in && remote_control && !remote_control_closed {
+        let remote_control = sess.remote_control;
+        // The answer takes a moment: asked here, it is usually there when the page that lists Always opens.
+        if signed_in && remote_control == RemoteControlMode::WhileOpen {
             crate::stores::remote_control::door::ask_whether_possible();
         }
-        self.closed_possible = crate::stores::remote_control::door::possible();
         // Several Plex Home profiles, or several Jellyfin users kept on this television: either
         // way there is a who's-watching screen for Automatically Sign In to skip.
         let multi_user = sess.home_users.len() > 1 || crate::jf::store::roster().users.len() > 1;
@@ -1389,12 +1362,11 @@ impl RootPage {
         self.state.hold_acceleration = hold_acceleration;
         self.state.compress_library = compress_library;
         self.state.remote_control = remote_control;
-        self.state.remote_control_closed = remote_control_closed;
         self.state.language = nj_platform::i18n::saved_preference();
         let plaintext = if signed_in { self.plaintext_inputs() } else { Vec::new() };
         let form = root_form(&RootInputs {
             signed_in, multi_user, library_count: directory.pinned_count() as i64,
-            auto_sign_in, trailer_autoplay, cinema_mode, show_clock, hold_acceleration, compress_library, remote_control, remote_control_closed, closed_possible: self.closed_possible, language: self.state.language, plaintext,
+            auto_sign_in, trailer_autoplay, cinema_mode, show_clock, hold_acceleration, compress_library, remote_control, language: self.state.language, plaintext,
         });
         let keep = self.form.selected_id().cloned();
         self.form.table.compact = false;
@@ -1519,22 +1491,6 @@ impl RootPage {
                 }
                 self.rebuild(directory);
             }
-            Action::RemoteControl => {
-                let on = !self.state.remote_control;
-                if let Ok(ticket) = crate::catalog::session::queue_update_ticket(move |current|
-                    (current.remote_control != on).then(|| { let mut next = current.clone(); next.remote_control = on; next })) {
-                    self.pending_remote = Some((on, ticket));
-                }
-                self.rebuild(directory);
-            }
-            Action::RemoteControlClosed => {
-                let on = !self.state.remote_control_closed;
-                if let Ok(ticket) = crate::catalog::session::queue_update_ticket(move |current|
-                    (current.remote_control_closed != on).then(|| { let mut next = current.clone(); next.remote_control_closed = on; next })) {
-                    self.pending_remote_closed = Some((on, ticket));
-                }
-                self.rebuild(directory);
-            }
             Action::Plaintext(ServerMachineId(machine)) => {
                 let Some(on) = self.plaintext_rows.iter().find(|(m, _)| *m == machine).map(|(_, on)| *on) else {
                     return;
@@ -1578,7 +1534,7 @@ impl Machine<InnerHost> for RootPage {
             }
             ScreenEvent::Tick(t) => {
                 let mut landed = self.session_watch.changed();
-                for pending in [&mut self.pending_auto, &mut self.pending_trailer, &mut self.pending_cinema, &mut self.pending_clock, &mut self.pending_hold, &mut self.pending_compress, &mut self.pending_remote, &mut self.pending_remote_closed] {
+                for pending in [&mut self.pending_auto, &mut self.pending_trailer, &mut self.pending_cinema, &mut self.pending_clock, &mut self.pending_hold, &mut self.pending_compress] {
                     if pending.as_ref().is_some_and(|(_, ticket)| !matches!(ticket.try_recv(),
                         Err(std::sync::mpsc::TryRecvError::Empty))) {
                         // Read AFTER the receipt: the worker may have installed Locked/Blocked
@@ -1597,7 +1553,6 @@ impl Machine<InnerHost> for RootPage {
                     self.grant_seen = revision;
                     landed = true;
                 }
-                landed |= self.closed_possible != crate::stores::remote_control::door::possible();
                 if landed { self.rebuild(cx.views); fx.invalidate(nj_machine::present::Provenance::Landing(MachineId::Session)); }
 
                 self.form.table

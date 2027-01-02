@@ -31,23 +31,22 @@ signs you in, that the same server answers there. The answers are stored on this
 any user name or token. They are kept when you sign out. Settings › Unencrypted connections lists
 them and turns each one off, and Delete all local data removes them.
 
-Settings › Allow control from other devices is off until you turn it on. While it is on, you are
+Settings › Remote control is off until you choose otherwise. With "While the app is open", while you are
 signed in and Native Jelly is on screen, it keeps one connection to your Jellyfin server open and
 tells the server, at the start and again every few minutes, that this television takes playback
 commands: play a title, pause, seek, next, previous, stop, and the choice of audio and subtitle
 track. The server then lists the television, under its device name and as active, to your other
 Jellyfin clients and to whoever else it allows to control your devices, and passes their commands on.
-Turning the switch off, signing out or, unless you turn on the next switch, leaving Native Jelly closes
-the connection. While the switch is off there is no such connection and nothing is sent for it.
+Choosing Off, signing out or leaving Native Jelly closes the connection. With Off there is no such
+connection and nothing is sent for it.
 
-Under it, Settings › Also while Native Jelly is closed is off until you turn it on, and is shown only on
-a television that allows it. While both are on and you are signed in, a small program of Native Jelly
-starts with the television and keeps that same connection, for the user who was signed in last, whenever
-Native Jelly is not on screen. It tells the server the same things and nothing else, so the server lists
-the television as available for as long as it is on. When a title is chosen for it, the program asks the
-server what it is and opens Native Jelly, which plays it. It uses the sign-in that Native Jelly keeps and
-stores nothing of its own but lines in the same local log. Turning either switch off or signing out ends
-the program and takes back its being started with the television.
+"Always", which is offered only on a television that allows it, adds the time while Native Jelly is not
+on screen. While you are signed in, a small program of Native Jelly then starts with the television and
+keeps that same connection, for the user who was signed in last. It tells the server the same things and
+nothing else, so the server lists the television as available for as long as it is on. When a title is
+chosen for it, the program asks the server what it is and opens Native Jelly, which plays it. It uses the
+sign-in that Native Jelly keeps and stores nothing of its own but lines in the same local log. Another
+choice or signing out ends the program and takes back its being started with the television.
 
 ## Data stored on this television
 
@@ -68,7 +67,7 @@ artwork (posters, backdrops, cast images and the profile pictures of the people 
 bounded files for reuse across restarts);
 for each person their Home library choices, recent searches, last library, sort choices and
 subtitle timing adjustments, kept apart from everyone else's; your playback quality, Direct Play
-and app language preferences and whether other devices may control it, also while it is closed, which the whole television
+and app language preferences and when other devices may control it, which the whole television
 shares; and local technical
 logs: a small rotating event log and a bounded storage status snapshot. It also stores your answers
 to the two optional-reporting questions, the random Crash report ID if you turned crash reports on,

@@ -3,11 +3,11 @@
 //! app's package (`port::nj_connect_run` is its `main`), linked from the app's own library, so the
 //! sign-in, the permission for http and the connection are the app's code.
 //!
-//! **One rule**, when it starts and whenever the app comes or goes: read the stored settings. Both
-//! switches on and somebody signed in, it has itself started with the television from then on, and
-//! connects. Anything else, it takes that back and ends. So whatever changed in the app needs no
-//! message of its own, and what an uninstall leaves behind in the television is cleared by the next
-//! install's program.
+//! **One rule**, when it starts and whenever the app comes or goes: read the stored settings. With
+//! remote control set to Always and somebody signed in, it has itself started with the television from
+//! then on, and connects. Anything else, it takes that back and ends. So whatever changed in the app
+//! needs no message of its own, and what an uninstall leaves behind in the television is cleared by the
+//! next install's program.
 //!
 //! **The app on screen is a connection to its socket** ([`listen`]). The program lets go of the server
 //! while there is one and takes over when it ends; the kernel ends it for an app that crashes. To the
@@ -61,7 +61,7 @@ pub(crate) struct SignIn {
 }
 
 pub(crate) enum Settings {
-    /// A switch is off, or nobody is signed in.
+    /// The program is not to stay: another choice, or nobody is signed in.
     Off,
     On(Arc<SignIn>),
     /// They could not be read, which says nothing about what is in them.
@@ -98,7 +98,7 @@ pub(crate) trait Surroundings {
         // for the start from its worker, and the bus is for the program's own thread.
         self.start_storage();
         let Some(session) = crate::catalog::session::read_stored() else { return Settings::Unread };
-        if !session.remote_control || !session.remote_control_closed {
+        if session.remote_control != crate::catalog::session::RemoteControlMode::Always {
             return Settings::Off;
         }
         crate::jf::store::load(&session).and_then(|user| {
@@ -244,7 +244,7 @@ impl<S: Surroundings + 'static> Program<S> {
             News::App(app) => {
                 (self.app, self.leaving) = (Some(app), None);
                 self.look();
-                // Asked also with the switch off, for Settings, and then taken back at once.
+                // Asked also when it is not to stay, for Settings, and then taken back at once.
                 let possible = self.start_with_the_television();
                 if matches!(self.settings, Settings::Off) {
                     self.do_not_start_with_the_television();
@@ -455,22 +455,21 @@ mod tests {
     }
 
     #[test]
-    fn the_program_stays_only_with_both_switches_and_somebody_signed_in() {
+    fn the_program_stays_only_with_always_and_somebody_signed_in() {
         let _serial = nj_base::testlock::serial();
         let _session = crate::catalog::session::TempSession::new("remote-control-closed");
-        for (remote_control, remote_control_closed, signed_in) in [(true, true, true), (false, true, true), (true, false, true), (true, true, false)] {
-            crate::catalog::session::save(&crate::catalog::session::Session {
-                client_id: "client".into(), remote_control, remote_control_closed, ..Default::default()
-            });
+        use crate::catalog::session::RemoteControlMode::{Always, Off, WhileOpen};
+        for (remote_control, signed_in) in [(Always, true), (WhileOpen, true), (Off, true), (Always, false)] {
+            crate::catalog::session::save(&crate::catalog::session::Session { client_id: "client".into(), remote_control, ..Default::default() });
             store::forget_everything();
             store::remember(Stored { server: "http://192.0.2.1:8096".into(), user_id: "AB-12".into(), token: "sample".into(), ..Default::default() });
             if !signed_in { store::set_live(None); }
             assert!(store::persist(&store::roster()));
             store::forget_everything();
-            let all = remote_control && remote_control_closed && signed_in;
+            let stays = remote_control == Always && signed_in;
             match Stores::default().settings() {
-                Settings::On(sign_in) => assert!(all && sign_in.client_id == "client" && sign_in.user.user_id == "AB-12"),
-                Settings::Off => assert!(!all),
+                Settings::On(sign_in) => assert!(stays && sign_in.client_id == "client" && sign_in.user.user_id == "AB-12"),
+                Settings::Off => assert!(!stays),
                 Settings::Unread => panic!("the record is there"),
             }
         }
@@ -503,9 +502,9 @@ mod tests {
         assert_eq!(tv.did.borrow().last(), Some(&"does not start"));
     }
 
-    /// Settings asks with the switch off, so that it can hide a switch that would do nothing.
+    /// Settings asks before Always is chosen, so that it can leave out a choice that would do nothing.
     #[test]
-    fn with_the_switch_off_it_says_whether_it_could_and_leaves_nothing() {
+    fn before_always_is_chosen_it_says_whether_it_could_and_leaves_nothing() {
         for allows in [true, false] {
             let (mut program, tv) = program(allows, off);
             program.begin(0);
